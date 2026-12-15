@@ -138,6 +138,13 @@ namespace miqgame.editor
             return true;
 #endif
         }
+
+        private static bool UseEmscriptenGLX()
+        {
+            Debug.Log("[test] TJConvertCore.UseEmscriptenGLX  " + ConvertCore.UseEmscriptenGLX);
+            return ConvertCore.UseEmscriptenGLX;
+        }
+
         private static string GetQgSDKRootPath()
         {
 #if UNITY_2018
@@ -259,12 +266,12 @@ namespace miqgame.editor
         {
 #if TUANJIE_1_5_OR_NEWER
             PlayerSettings.MiniGame.emscriptenArgs =
-                " -s EXPORTED_FUNCTIONS=_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
+                " -s EXPORTED_FUNCTIONS=_main,_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
 #elif PLATFORM_WEIXINMINIGAME
             PlayerSettings.WeixinMiniGame.emscriptenArgs = string.Empty;
             if (ExtEnvDef.GETDEF("UNITY_2021_2_OR_NEWER"))
             {
-                PlayerSettings.WeixinMiniGame.emscriptenArgs += " -s EXPORTED_FUNCTIONS=_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
+                PlayerSettings.WeixinMiniGame.emscriptenArgs += " -s EXPORTED_FUNCTIONS=_main,_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
             }
 
 #else
@@ -631,6 +638,7 @@ namespace miqgame.editor
             ExtEnvDef.RegisterAction("UnityUtil.PerformBuild", (args) =>  PerformBuild((EditorScriptObject)args));
             ExtEnvDef.RegisterAction("UnityUtil.UploadInstantGameAssets", (args) =>  UploadInstantGameAssets(args));
             ExtEnvDef.RegisterAction("UnityUtil.RunBabel", (args) =>  RunBabel((string)args));
+            ExtEnvDef.RegisterAction("ConvertCore.UseEmscriptenGLX", (args) => UseEmscriptenGLX());
         }
     }
 }

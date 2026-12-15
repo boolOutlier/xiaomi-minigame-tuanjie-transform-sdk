@@ -75,7 +75,7 @@ namespace miqgame.editor
                 formInput("packageName", "游戏包名");
                 formInput("versionName", "版本号");                
                 formInputInt("versionCode", "版本Code");
-                formInput("minPlatformVersion", "最小平台版本");
+                formInputInt("minPlatformVersion", "最小平台版本");
                 PathInput("iconPath", "小游戏Icon", null, Application.dataPath, "选择Icon", true, "png,jpg");
 
                 if (showBuildPath)
@@ -106,6 +106,11 @@ namespace miqgame.editor
                 }
 
                 this.formCheckbox("compressDataPackage", "压缩首包资源(?)", "将首包资源Brotli压缩, 降低资源大小.");
+                this.formCheckbox("enableWasmSplit", "进行WASM分包",
+                    "线上 WASM 分包使用“签名信息 > 签名文件目录”中配置的根目录，为采集包和发布包重新签名。\n\n" +
+                    "release：根目录下须有 release/private.pem 和 release/certificate.pem；缺失或无法读取时不能继续。\n" +
+                    "debug：尝试读取 debug/private.pem 和 debug/certificate.pem；缺失或无法读取时仅警告并继续。",
+                    showHelpIcon: true);
                 this.formIntPopup("orientation", "游戏方向", new[] { "纵向", "横向" }, new[] { 0, 1});
                 this.formInput("memorySize", "预分配堆大小", "单位MB，预分配内存值，超休闲游戏256/中轻度496/重度游戏768，需预估游戏最大UnityHeap值以防止内存自动扩容带来的峰值尖刺。");
                 formIntPopup("buildType", "打包类型", buildTypeStrArray, buildTypeValueArray);
@@ -152,6 +157,7 @@ namespace miqgame.editor
                 this.formCheckbox("il2CppOptimizeSize", "Il2Cpp Optimize Size(?)", "对应于Il2CppCodeGeneration选项，勾选时使用OptimizeSize(默认推荐)，生成代码小15%左右，取消勾选则使用OptimizeSpeed。游戏中大量泛型集合的高频访问建议OptimizeSpeed，在使用HybridCLR等第三方组件时只能用OptimizeSpeed。(Dotnet Runtime模式下该选项无效)", !UseIL2CPP);
                 this.formCheckbox("profilingFuncs", "Profiling Funcs");
                 this.formCheckbox("profilingMemory", "Profiling Memory");
+                this.formCheckbox("EmscriptenGLX", "EmscriptenGLX(?)", "是否使用EmscriptenGLX渲染方案");
                 EditorGUILayout.EndVertical();
             }
 
@@ -184,6 +190,7 @@ namespace miqgame.editor
             setData("packageName", ProjectConf.FindPropertyRelative("packageName").stringValue);
             setData("versionName", ProjectConf.FindPropertyRelative("versionName").stringValue);
             setData("versionCode", ProjectConf.FindPropertyRelative("versionCode").intValue);
+            setData("minPlatformVersion", ProjectConf.FindPropertyRelative("minPlatformVersion").intValue);
             setData("iconPath", ProjectConf.FindPropertyRelative("iconPath").stringValue);
             setData("logLevel", ProjectConf.FindPropertyRelative("logLevel").intValue);
             setData("signingFilePath", ProjectConf.FindPropertyRelative("signingFilePath").stringValue);
@@ -215,6 +222,7 @@ namespace miqgame.editor
             setData("customNodePath", CompileOptions.FindPropertyRelative("CustomNodePath").stringValue);
             setData("webgl2", CompileOptions.FindPropertyRelative("Webgl2").boolValue);
             setData("iOSPerformancePlus", CompileOptions.FindPropertyRelative("enableIOSPerformancePlus").boolValue);
+            setData("EmscriptenGLX", CompileOptions.FindPropertyRelative("enableEmscriptenGLX").boolValue);
             setData("fbslim", CompileOptions.FindPropertyRelative("fbslim").boolValue);
                     this.setData("bgImageSrc", ProjectConf.FindPropertyRelative("bgImageSrc").stringValue);
             loadingIcon = AssetDatabase.LoadAssetAtPath<Texture>(ProjectConf.FindPropertyRelative("bgImageSrc").stringValue);
@@ -236,6 +244,7 @@ namespace miqgame.editor
             setData("enableRenderAnalysis", CompileOptions.FindPropertyRelative("enableRenderAnalysis").boolValue);
             setData("brotliMT", CompileOptions.FindPropertyRelative("brotliMT").boolValue);
                     setData("AutoUploadOnBuild", miniGameProperty.FindPropertyRelative("AutoUploadOnBuild").boolValue);
+            setData("enableWasmSplit", miniGameProperty.FindPropertyRelative("EnableWasmSplit").boolValue);
             setData("buildVersion", ProjectConf.FindPropertyRelative("buildVersion").stringValue);
             setData("buildDescription", ProjectConf.FindPropertyRelative("buildDescription").stringValue);
         }
@@ -251,6 +260,7 @@ namespace miqgame.editor
             ProjectConf.FindPropertyRelative("packageName").stringValue = getDataInput("packageName");
             ProjectConf.FindPropertyRelative("versionName").stringValue = getDataInput("versionName");
             ProjectConf.FindPropertyRelative("versionCode").intValue = getDataInputInt("versionCode");
+            ProjectConf.FindPropertyRelative("minPlatformVersion").intValue = getDataInputInt("minPlatformVersion");
             ProjectConf.FindPropertyRelative("iconPath").stringValue = getDataInput("iconPath");
             ProjectConf.FindPropertyRelative("logLevel").intValue = getDataInputInt("logLevel");
             ProjectConf.FindPropertyRelative("signingFilePath").stringValue = getDataInput("signingFilePath");
@@ -286,6 +296,7 @@ namespace miqgame.editor
             CompileOptions.FindPropertyRelative("CustomNodePath").stringValue = this.getDataInput("customNodePath");
             CompileOptions.FindPropertyRelative("Webgl2").boolValue = this.getDataCheckbox("webgl2");
             CompileOptions.FindPropertyRelative("enableIOSPerformancePlus").boolValue = this.getDataCheckbox("iOSPerformancePlus");
+            CompileOptions.FindPropertyRelative("enableEmscriptenGLX").boolValue = this.getDataCheckbox("EmscriptenGLX");
             CompileOptions.FindPropertyRelative("fbslim").boolValue = this.getDataCheckbox("fbslim");
 
             ProjectConf.FindPropertyRelative("bgImageSrc").stringValue = this.getDataInput("bgImageSrc");
@@ -308,6 +319,7 @@ namespace miqgame.editor
             CompileOptions.FindPropertyRelative("brotliMT").boolValue = this.getDataCheckbox("brotliMT");
 
             miniGameProperty.FindPropertyRelative("AutoUploadOnBuild").boolValue = this.getDataCheckbox("AutoUploadOnBuild");
+            miniGameProperty.FindPropertyRelative("EnableWasmSplit").boolValue = this.getDataCheckbox("enableWasmSplit");
             ProjectConf.FindPropertyRelative("buildVersion").stringValue = this.getDataInput("buildVersion");
             ProjectConf.FindPropertyRelative("buildDescription").stringValue = this.getDataInput("buildDescription");
             serializedObject.ApplyModifiedProperties();
@@ -461,7 +473,8 @@ namespace miqgame.editor
             GUILayout.EndHorizontal();
         }
 
-        public void formCheckbox(string target, string label, string help = null, bool disable = false, Action<bool> setting = null)
+        public void formCheckbox(string target, string label, string help = null, bool disable = false, Action<bool> setting = null,
+            bool showHelpIcon = false)
         {
             if (!formCheckboxData.ContainsKey(target))
             {
@@ -478,7 +491,14 @@ namespace miqgame.editor
                 GUILayout.Label(new GUIContent(label, help), GUILayout.Width(140));
             }
             EditorGUI.BeginDisabledGroup(disable);
-            formCheckboxData[target] = EditorGUILayout.Toggle(disable ? false : formCheckboxData[target]);
+            if (showHelpIcon)
+            {
+                formCheckboxData[target] = EditorGUILayout.Toggle(disable ? false : formCheckboxData[target], GUILayout.Width(18f));
+                var icon = EditorGUIUtility.IconContent("_Help");
+                var content = icon.image != null ? new GUIContent(icon.image, help) : new GUIContent("?", help);
+                GUILayout.Label(content, GUILayout.Width(18f), GUILayout.Height(18f));
+            }
+            else formCheckboxData[target] = EditorGUILayout.Toggle(disable ? false : formCheckboxData[target]);
 
             if (setting != null)
             {

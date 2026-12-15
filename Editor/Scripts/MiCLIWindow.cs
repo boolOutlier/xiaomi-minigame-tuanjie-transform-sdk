@@ -203,19 +203,19 @@ namespace miqgame.editor
 
         public int QuickGameBuild()
         {
+            return QuickGameBuild(config == null || config.ProjectConf.buildType == 0);
+        }
+
+        int QuickGameBuild(bool isDebug)
+        {
             Debug.Log("start QuickGameBuild");
-            var isDebug = true;// 
-            if (config != null)
-            {
-                isDebug = config.ProjectConf.buildType == 0;
-            }
             var cmd = isDebug ? "qg build" : "qg release"; 
             LogInfo(isDebug ? "构建Debug rpk..." : "构建release rpk..."); 
             using (var process = CreatePlatformCmdProcess(cmd, gameDir))
             {
                 process.OutputDataReceived += (sender, arg) =>
                 {
-                    LogInfo(RemoveEscape(arg.Data) );
+                    if (arg.Data != null) LogInfo(RemoveEscape(arg.Data));
                 };
                 process.ErrorDataReceived += (sender, arg) =>
                 {
@@ -245,7 +245,9 @@ namespace miqgame.editor
             currentTask = null;
         }
 
-        public void StartBuild(string path)
+        public void StartBuild(string path) => StartBuild(path, null);
+
+        public void StartBuild(string path, Action<string> onRpkBuilt)
         {
             Debug.Log("Start Quick Game Build");
             gameDir = Path.GetFullPath(path) ;// ;
@@ -255,89 +257,129 @@ namespace miqgame.editor
                 Debug.LogWarning($"游戏目录:{gameDir} 不存在!!!");
                 return;
             }
+
+            string buildGameDirectory = gameDir;
+            // 在主线程快照构建类型，后台不再通过 Unity Object 判断或读取配置。
+            bool isDebugBuild = config == null || config.ProjectConf.buildType == 0;
+            var finished = new TaskCompletionSource<bool>();
             currentTask = Task.Run(() =>
             {
-                var frameworkFile = Path.Combine(path, "webgl.wasm.framework.unityweb.js");
-                if (File.Exists(frameworkFile))
+                string builtRpk = null;
+                try
                 {
-                    File.Move(frameworkFile, Path.Combine(path, "src", "webgl.wasm.framework.unityweb.js"));
-                    Debug.Log("move OK");
-                }
-                //用于记录构建时间Task
-                var timeCount = Task.Run(() =>
-                {
-                    var startBuildTime = DateTime.Now;
-                    while (currentTask!=null)
+                    var frameworkFile = Path.Combine(buildGameDirectory, "webgl.wasm.framework.unityweb.js");
+                    if (File.Exists(frameworkFile))
                     {
+                        File.Move(frameworkFile, Path.Combine(buildGameDirectory, "src", "webgl.wasm.framework.unityweb.js"));
+                        LogInfo("Move framework OK");
+                    }
+                    var webWorkerFile = Path.Combine(buildGameDirectory, "webgl.worker.js");
+                    var dstWorkerPath = Path.Combine(buildGameDirectory, "src", "webgl.worker.js");
+                    if (File.Exists(webWorkerFile) && !(File.Exists(dstWorkerPath)))
+                    {
+                        File.Move(webWorkerFile, dstWorkerPath);
+                        LogInfo("Move worker OK");
+                    }
+                    //用于记录构建时间Task
+                    var timeCount = Task.Run(() =>
+                    {
+                        var startBuildTime = DateTime.Now;
+                        while (!finished.Task.IsCompleted)
+                        {
+                            EditorApplication.delayCall += () =>
+                            {
+                                var duration = DateTime.Now - startBuildTime;                            
+                                if (stateLabel != null) stateLabel.text = $"构建中...[{duration.ToString(@"hh\:mm\:ss")}]";
+                            };
+                            Thread.Sleep(1000);
+                        }
                         EditorApplication.delayCall += () =>
                         {
-                            var duration = DateTime.Now - startBuildTime;                            
-                            stateLabel.text = $"构建中...[{duration.ToString(@"hh\:mm\:ss")}]";
+                            var duration = DateTime.Now - startBuildTime;
+                            if (stateLabel != null) stateLabel.text = $"构建结束[{duration.ToString(@"hh\:mm\:ss")}]";
+                            var distPath = Path.Combine(buildGameDirectory, "dist");
+                            Debug.Log(distPath);
+                            if (onRpkBuilt == null && Directory.Exists(distPath))
+                            {
+                                OpenFolder(Path.GetFullPath(distPath));
+                            }
                         };
-                        Thread.Sleep(1000);
-                    }
-                    EditorApplication.delayCall += () =>
+                    });
+                    var versionNPM = CheckNpmVersion();
+                    if (versionNPM == null)
                     {
-                        var duration = DateTime.Now - startBuildTime;
-                        stateLabel.text = $"构建结束[{duration.ToString(@"hh\:mm\:ss")}]";
-                        var path = Path.Combine(gameDir, "dist");
-                        Debug.Log(path.ToString());
-                        if (Directory.Exists(path))
-                        {
-                            OpenFolder(Path.GetFullPath(path));
-                        }
-                    };
-                });
-                var versionNPM = CheckNpmVersion();
-                if (versionNPM == null)
-                {
-                    LogErr("无法运行npm，请检查NodeJS安装状态和环境变量配置");
-                    currentTask = null;
-                    return;
-                }
-                else
-                {
-                    LogInfo($"npm version:{versionNPM}");
-                }
-                var versionQG = CheckQGVersion();
-                if (versionQG != null)
-                {
-                    LogInfo($"quickgame-cli version:{versionQG}");
-                    Debug.Log($"quickgame-cli version:{versionQG}");
-                }
-                else
-                {
-                    LogInfo($"未检测到quickgame-cli，开始安装...");
-                    var installExitCode = NpmInstallQG();
-                    Debug.Log($"[npm install quickgame-cli]finished with exitCode:{installExitCode}");
-                    if (installExitCode != 0) {
-                        LogErr($"quickgame安装失败，请确认网络情况并再次尝试构建或者手动安装");
-                        currentTask = null;
+                        LogErr("无法运行npm，请检查NodeJS安装状态和环境变量配置");
                         return;
                     }
-                }                
-                var exitCode = QuickGameBuild();
-                Debug.Log($"[npm run]finished with exitCode:{exitCode}");
-                PostBuild();
+                    else
+                    {
+                        LogInfo($"npm version:{versionNPM}");
+                    }
+                    var versionQG = CheckQGVersion();
+                    if (versionQG != null)
+                    {
+                        LogInfo($"quickgame-cli version:{versionQG}");
+                        Debug.Log($"quickgame-cli version:{versionQG}");
+                    }
+                    else
+                    {
+                        LogInfo($"未检测到quickgame-cli，开始安装...");
+                        var installExitCode = NpmInstallQG();
+                        Debug.Log($"[npm install quickgame-cli]finished with exitCode:{installExitCode}");
+                        if (installExitCode != 0) {
+                            LogErr($"quickgame安装失败，请确认网络情况并再次尝试构建或者手动安装");
+                            return;
+                        }
+                    }                
+                    var exitCode = QuickGameBuild(isDebugBuild);
+                    Debug.Log($"[npm run]finished with exitCode:{exitCode}");
+                    if (exitCode != 0)
+                    {
+                        LogErr("RPK 构建失败，退出码：" + exitCode);
+                        return;
+                    }
+                    if (onRpkBuilt != null && !WasmSplit.WasmSplitBuildOutput.TryGetBuiltRpk(
+                        buildGameDirectory, isDebugBuild, out builtRpk, out var error))
+                        LogErr(error);
+                }
+                catch (Exception exception)
+                {
+                    LogErr("RPK 构建异常：" + exception.Message);
+                    Debug.LogException(exception);
+                }
+                finally
+                {
+                    finished.TrySetResult(true);
+                    // 主线程确认构建结束后再开窗；失败分支不使用 dist 中遗留的产物。
+                    EditorApplication.delayCall += () =>
+                    {
+                        PostBuild();
+                        if (!string.IsNullOrEmpty(builtRpk)) onRpkBuilt?.Invoke(builtRpk);
+                    };
+                }
             });
         }
 
-        public static void StartQuickGameBuild(EditorScriptObject config)
+        public static void StartQuickGameBuild(EditorScriptObject config) => StartQuickGameBuild(config, null);
+
+        public static void StartQuickGameBuild(EditorScriptObject config, Action<string> onRpkBuilt)
         {         
-            var path = Path.GetFullPath(Path.Combine(config.ProjectConf.DST, "minigame"));
-            StartQuickGameBuild(path,config);
+            var path = WasmSplit.WasmSplitBuildOutput.GetGameDirectory(config.ProjectConf.DST);
+            StartQuickGameBuild(path, config, onRpkBuilt);
         }
 
-        public static void StartQuickGameBuild(string path,EditorScriptObject config = null)
+        public static void StartQuickGameBuild(string path, EditorScriptObject config = null) => StartQuickGameBuild(path, config, null);
+
+        public static void StartQuickGameBuild(string path, EditorScriptObject config, Action<string> onRpkBuilt)
         {
-            var wnd = ShowWindow() as MiCLIWindow;
-            wnd.config = config;
             if (currentTask != null)
             {
                 Debug.Log("已有1个构建命令正在运行");
                 return;
             }
-            wnd.StartBuild(path);
+            var wnd = ShowWindow() as MiCLIWindow;
+            wnd.config = config;
+            wnd.StartBuild(path, onRpkBuilt);
         }
 
         public static EditorWindow ShowWindow(Process process = null, string title = "快游戏打包")

@@ -51,6 +51,8 @@ const unityNamespace = {
     useDotnetRuntime: $USE_DOTNET_RUNTIME,
     // 是否用了多线程brotli压缩
     useBrotliMT: $USE_BROTLI_MT,
+    // 是否启用 EmscriptenGLX 渲染方案
+    //enableEmscriptenGLX: $ENABLE_EMSCRIPTEN_GLX,
     // Boot config配置，包含例如wait-for-native-debugger、player-connection-ip等信息
     bootConfig: '$BOOT_CONFIG_INFO',
 };

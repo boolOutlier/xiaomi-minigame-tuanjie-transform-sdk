@@ -36,8 +36,17 @@ const mod = {
         if (hasCheckSupportedExtensions) {
             return GameGlobal.TextureCompressedFormat;
         }
+        const contextType = GameGlobal.managerConfig.contextConfig.contextType;
+        console.log("contexttype "+contextType)
+        const type = 'webgl';
+        if(contextType === 2)
+            type = 'webgl2'
+        else if(contextType === 3)
+            type = 'wxwebgl'
+        else if(contextType === 4)
+            type = 'wxwebgl2'
         const list = canvas
-            .getContext(GameGlobal.managerConfig.contextConfig.contextType === 2 ? 'webgl2' : 'webgl')
+            .getContext()
             .getSupportedExtensions();
         const noneLimitSupportedTextures = ['']; // 兜底采用png
         GameGlobal.TextureCompressedFormat = '';

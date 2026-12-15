@@ -1,9 +1,6 @@
 "use strict";
 
-let perf = qg.getPerformance();
-
 let jsStartTime = Date.now();
-console.log(`[Performance]${Date.now()}`);
 // @ts-nocheck
 import './qg-adapter';
 import './events';
@@ -16,8 +13,6 @@ import { launchEventType, scaleMode } from './plugin-config';
 import { preloadQgCommonFont } from './unity-sdk/font/index';
 Error.stackTraceLimit = Infinity;
 
-
-console.log(`[Performance]init ${Date.now()-jsStartTime}`);
 GameGlobal.oldFetch = GameGlobal.fetch;
 if (!GameGlobal.oldFetch) {
     throw new Error('fetch is not defined');
@@ -43,16 +38,15 @@ const managerConfig = {
     ],
     contextConfig: {
         contextType: $WEBGL_VERSION, // 1=>webgl1  2=>webgl2 3=>auto
+        contextExt: {
+            enableGLX: $ENABLE_EMSCRIPTEN_GLX,
+        }
     },
 };
 GameGlobal.managerConfig = managerConfig;
-
-console.log(`[Performance]check ${Date.now()-jsStartTime}`);
 // 版本检查
 checkVersion().then((enable) => {
-console.log(`[Performance]checkThen ${Date.now()-jsStartTime}`);
 
-    console.log(`[Performance] ${Date.now()-jsStartTime}`);
     if (enable) {
         // eslint-disable-next-line @typescript-eslint/naming-convention
         let UnityManager;
@@ -132,9 +126,7 @@ console.log(`[Performance]checkThen ${Date.now()-jsStartTime}`);
         GameGlobal.managerConfig = managerConfig;
         // 显示启动封面
         const gameManager = new UnityManager(managerConfig);
-        console.log(`[Performance]${Date.now()-jsStartTime}`);
         gameManager.onLaunchProgress((e) => {
-            console.log(`[Performance] onLaunch ${Date.now()}`);
             // interface LaunchEvent {
             //   type: LaunchEventType;
             //   data: {
@@ -148,27 +140,26 @@ console.log(`[Performance]checkThen ${Date.now()-jsStartTime}`);
             //   };
             // }
             if (e.type === launchEventType.launchPlugin) {
-                console.log(`[Performance] plugin ${Date.now()-jsStartTime}`);
+                console.log(`[Performance] launchPlugin ${Date.now()-jsStartTime}`);
             }
             if (e.type === launchEventType.loadWasm) {
-                console.log(`[Performance] loadwasm${Date.now()-jsStartTime}`);
+                console.log(`[Performance] loadWasm ${Date.now()-jsStartTime}`);
             }
             if (e.type === launchEventType.compileWasm) {
-                console.log(`[Performance]compile${Date.now()-jsStartTime}`);
+                console.log(`[Performance] compileWasm ${Date.now()-jsStartTime}`);
             }
             if (e.type === launchEventType.loadAssets) {
-                console.log(`[Performance]loadassets ${Date.now()-jsStartTime}`);
+                console.log(`[Performance] loadAssets ${Date.now()-jsStartTime}`);
             }
             if (e.type === launchEventType.readAssets) {
-                console.log(`[Performance]readasset${Date.now()-jsStartTime}`);
+                console.log(`[Performance] readAssets ${Date.now()-jsStartTime}`);
             }
             if (e.type === launchEventType.prepareGame) {
-                console.log(`[Performance]preparegame${Date.now()-jsStartTime}`);
+                console.log(`[Performance] prepareGame ${Date.now()-jsStartTime}`);
             }
         });
         gameManager.onModulePrepared(() => {
             // eslint-disable-next-line no-restricted-syntax
-            console.log(`[Performance]onmodule ${Date.now()-jsStartTime}`);
             for (const key in unityNamespace) {
                 // 动态修改DATA_CDN后，同步修改全局对象
                 if (!GameGlobal.hasOwnProperty(key) || key === 'DATA_CDN') {
@@ -193,11 +184,8 @@ console.log(`[Performance]checkThen ${Date.now()-jsStartTime}`);
                 qg.triggerGC();
             }, unityNamespace.iOSAutoGCInterval);
         }
-        // 开始执行游戏启动流程
-        
-        console.log(`[performance]start ${Date.now()-jsStartTime}`)
+        // 开始执行游戏启动流程        
         gameManager.startGame();
-        console.log(`[performance]start- ${Date.now()-jsStartTime}`)
         GameGlobal.manager = gameManager;
         GameGlobal.events.on('launchOperaPushMsgToWasm', (callback, args) => GameGlobal.QGWASMSDK.QGLaunchOperaBridgeToC(callback, args));
         // eslint-disable-next-line @typescript-eslint/no-unused-vars

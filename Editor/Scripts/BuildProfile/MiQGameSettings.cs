@@ -16,6 +16,7 @@ namespace miqgame.editor
         public FontOptions FontOptions;
 
         public bool AutoUploadOnBuild = true;
+        public bool EnableWasmSplit;
     
         public MiQGameSettings(MiniGameSettingsEditor editor) : base(editor)
         {

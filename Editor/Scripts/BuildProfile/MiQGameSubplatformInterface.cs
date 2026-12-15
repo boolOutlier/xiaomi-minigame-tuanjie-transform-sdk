@@ -175,6 +175,11 @@ namespace miqgame.editor
 
         public override BuildMiniGameError Build(BuildProfile profile, BuildOptions options)
         {
+            if (MiCLIWindow.currentTask != null)
+            {
+                Debug.LogError("已有 RPK 构建正在进行，请完成后再开始新的构建。");
+                return BuildMiniGameError.PlayerBuildFailed;
+            }
             bool preprocessSuccess = MiQGameBuildPreprocess(profile);
             if (!preprocessSuccess)
             {
@@ -194,6 +199,15 @@ namespace miqgame.editor
                 }
                 
                 config.buildOptions = options;
+                bool enableWasmSplit = settings.EnableWasmSplit;
+                bool isDebugBuild = config.ProjectConf.buildType == 0;
+                string signingDirectory = config.ProjectConf.signingFilePath;
+                if (enableWasmSplit && WasmSplit.WasmSplitSigningMaterial.IsRequired(isDebugBuild) &&
+                    !WasmSplit.WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out _, out var signingError))
+                {
+                    Debug.LogError("无法开始线上 release WASM 分包：" + signingError);
+                    return BuildMiniGameError.PlayerBuildFailed;
+                }
                 var dst = Util.ResolveBuildPath(config.ProjectConf.DST);
                 var exportResult = ConvertCore.DoExport(config);
                 //ConvertCore.PostProcess postProcess = () =>
@@ -213,7 +227,16 @@ namespace miqgame.editor
                     {
                         Debug.Log("sign file!");
                     }
-                    MiCLIWindow.StartQuickGameBuild((profile.miniGameSettings as MiQGameSettings).ToQGEditorScriptObject());
+                    Action<string> rpkBuilt = null;
+                    if (enableWasmSplit)
+                        rpkBuilt = path => WasmSplit.WasmSplitWindow.OpenForBuild(path, isDebugBuild, signingDirectory);
+                    // 导出用 ScriptableObject 的生命周期由 ConvertCore 管理，CLI 使用独立配置。
+                    var cliConfig = settings.ToQGEditorScriptObject();
+                    cliConfig.buildOptions = options;
+                    MiCLIWindow.StartQuickGameBuild(cliConfig, rpkBuilt);
+                    //GUIUtility.ExitGUI();
+
+
 
                     //开始小米RPK Build
                     //var zipped = Path.Combine(dst, "game.zip");
