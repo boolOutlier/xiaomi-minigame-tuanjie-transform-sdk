@@ -41,6 +41,7 @@ namespace miqgame.editor.WasmSplit
         public WasmSplitRequest Pending { get; private set; }
 
         public bool IsBusy => Pending != null;
+        public bool IsLoadingVersions => Pending != null && versionsOperation == currentOperation;
 
         // 后台轮询期间界面不应闪烁：只有用户发起的操作才算"忙"。
         public bool IsForegroundBusy => Pending != null && !pendingIsBackground;
@@ -52,10 +53,10 @@ namespace miqgame.editor.WasmSplit
         public List<WasmSplitHistoryVersion> HistoryVersions { get; private set; }
         public string HistoryNextCursor { get; private set; }
         public string HistoryError { get; private set; }
-        public bool HasRequestedHistory { get; private set; }
+        public bool IsLoadingHistory { get; private set; }
         public string UploadBaseError { get; private set; }
         public long? CollectedFunctionCount => Job?.CollectedFuncNum ?? Job?.Stats?.CollectedFuncNum;
-        // 首次分包（含增量任务）要求服务端已采集函数 >0；预发已确认在 COLLECTING 阶段回填统计。
+        // 首次分包（含增量任务）要求服务端在 COLLECTING 阶段返回已采集函数 >0。
         public bool CanStartFirstSplit => IsConnected && !IsForegroundBusy && !IsAwaitingSplitStatus && !IsAwaitingRetryStatus &&
             Job != null && !Job.Disabled && Job.Status == WasmSplitJobStatus.Collecting && Job.HasCollectPackage &&
             (CollectedFunctionCount ?? 0L) > 0L;
@@ -74,12 +75,15 @@ namespace miqgame.editor.WasmSplit
 
         int operationSerial;
         int currentOperation;
+        int versionsOperation;
+        string versionsReadJobId, versionsReadStatus;
         bool pendingIsBackground;
         double nextPollAt;
         double stageDeadline;
         string stageKey;
         bool disposed;
         bool selectNewestVersion;
+        bool historyRequestLoadsMore;
 
         public WasmSplitFlow(Action onChanged)
         {
@@ -109,6 +113,7 @@ namespace miqgame.editor.WasmSplit
             currentOperation = ++operationSerial;
             Client.Dispose();
             Pending = null;
+            IsLoadingHistory = false;
             ClearCollectQrTexture();
             ClearVersionQrTexture();
         }
@@ -190,16 +195,15 @@ namespace miqgame.editor.WasmSplit
             }
 
             WasmSplitSigningMaterial signingMaterial = null;
-            if (WasmSplitApiClient.IsProductionEnvironment &&
-                !WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out signingMaterial, out error))
+            if (!WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out signingMaterial, out error))
             {
                 if (!isDebugBuild)
                 {
-                    SetError("线上 release 必须提供签名材料：" + error);
+                    SetError("release 必须提供签名材料：" + error);
                     completed?.Invoke(false);
                     return;
                 }
-                Debug.LogWarning("[WasmSplit] 未取得线上 debug 签名材料，跳过签名上传并继续创建任务：" + error);
+                Debug.LogWarning("[WasmSplit] 未取得 debug 签名材料，跳过签名上传并继续创建任务：" + error);
             }
 
             byte[] packageBytes;
@@ -260,6 +264,7 @@ namespace miqgame.editor.WasmSplit
 
                     Pending = null;
                     Versions = null;
+                    versionsReadJobId = versionsReadStatus = null;
                     SelectedVersionId = null;
                     ClearCollectQrTexture();
                     ClearVersionQrTexture();
@@ -308,7 +313,8 @@ namespace miqgame.editor.WasmSplit
             HistoryVersions = null;
             HistoryNextCursor = null;
             HistoryError = null;
-            HasRequestedHistory = false;
+            IsLoadingHistory = false;
+            historyRequestLoadsMore = false;
             RaiseChanged();
         }
 
@@ -318,7 +324,7 @@ namespace miqgame.editor.WasmSplit
                 (loadMore && string.IsNullOrEmpty(HistoryNextCursor)) || !PrepareForeground() || !RequireConnection()) return;
             string packageName = HistoryPackageName;
             string cursor = loadMore ? HistoryNextCursor : null;
-            HasRequestedHistory = true;
+            historyRequestLoadsMore = loadMore;
             HistoryError = null;
             string gameId = ProjectGameId;
             if (string.IsNullOrEmpty(gameId))
@@ -327,11 +333,13 @@ namespace miqgame.editor.WasmSplit
                 SetError(HistoryError);
                 return;
             }
+            IsLoadingHistory = true;
             int operation = BeginOperation("读取成功分包历史");
             Pending = Client.GetSplitHistory(gameId, packageName, cursor, result =>
             {
                 if (!IsCurrent(operation, result)) return;
                 Pending = null;
+                IsLoadingHistory = false;
                 if (HistoryPackageName != packageName) { RaiseChanged(); return; }
                 var list = WasmSplitApiClient.ParseJson<WasmSplitHistoryVersionList>(result);
                 if (!result.IsSuccess || list?.Items == null)
@@ -350,6 +358,19 @@ namespace miqgame.editor.WasmSplit
                 HistoryNextCursor = list.NextCursor == cursor ? null : list.NextCursor;
                 SetInfo("已读取 " + HistoryVersions.Count + " 个成功分包版本");
             });
+        }
+
+        public void RetrySplitHistory()
+        {
+            // 重试本次失败或取消的页，不能把第一页刷新误判为沿用旧游标加载更多。
+            LoadSplitHistory(historyRequestLoadsMore);
+        }
+
+        void RestoreCanceledHistoryQuery()
+        {
+            if (!IsLoadingHistory) return;
+            IsLoadingHistory = false;
+            HistoryError = "已停止读取历史版本，可重新展开列表或重试读取。";
         }
 
         public void RetryTask()
@@ -517,6 +538,8 @@ namespace miqgame.editor.WasmSplit
         {
             if (Job == null || (background ? IsBusy : !PrepareForeground())) return;
 
+            string jobId = Job.SplitJobId;
+            string status = Job.Status;
             int operation;
             if (background)
             {
@@ -524,19 +547,22 @@ namespace miqgame.editor.WasmSplit
                 operation = currentOperation;
             }
             else operation = BeginOperation("查询分包版本");
+            versionsOperation = operation;
             pendingIsBackground = background;
-            Pending = Client.GetVersions(Job.SplitJobId, result =>
+            Pending = Client.GetVersions(jobId, result =>
             {
                 if (!IsCurrent(operation, result)) return;
 
+                Pending = null;
+                // 只记录已返回的查询；取消后保留下次查询机会，错误也不随每次状态轮询反复重发。
+                versionsReadJobId = jobId;
+                versionsReadStatus = status;
                 if (!result.IsSuccess)
                 {
-                    Pending = null;
                     HandleReadFailure(result);
                     return;
                 }
 
-                Pending = null;
                 var list = WasmSplitApiClient.ParseJson<WasmSplitVersionList>(result);
                 if (list == null || list.Versions == null)
                 {
@@ -546,12 +572,14 @@ namespace miqgame.editor.WasmSplit
                 Versions = list.Versions;
                 SelectDefaultVersion();
 
-                if (Versions.Count == 0)
-                    SetInfo("当前任务还没有分包版本");
-                else if (SelectedVersion == null)
-                    SetInfo("当前任务没有 READY 状态的版本");
-                else if (!background)
-                    SetInfo("已获取 " + Versions.Count + " 个版本，当前选择任务内 v" + SelectedVersion.VersionNo);
+                if (!background)
+                {
+                    if (Versions.Count == 0)
+                        SetInfo("当前任务还没有分包版本");
+                    else if (SelectedVersion == null)
+                        SetInfo("当前任务没有 READY 状态的版本");
+                    else SetInfo("已获取 " + Versions.Count + " 个版本，当前选择任务内 v" + SelectedVersion.VersionNo);
+                }
                 RaiseChanged();
             });
         }
@@ -683,6 +711,7 @@ namespace miqgame.editor.WasmSplit
         public void ResetTask()
         {
             // 切换到新任务表单时，使旧任务的在途查询失效，避免旧回调重新填回摘要。
+            RestoreCanceledHistoryQuery();
             currentOperation = ++operationSerial;
             Client.CancelAll();
             Pending = null;
@@ -690,6 +719,7 @@ namespace miqgame.editor.WasmSplit
             Job = null;
             UploadBaseError = null;
             Versions = null;
+            versionsReadJobId = versionsReadStatus = null;
             SelectedVersionId = null;
             IsAwaitingSplitStatus = false;
             IsAwaitingRetryStatus = false;
@@ -707,6 +737,7 @@ namespace miqgame.editor.WasmSplit
         {
             if (Pending != null)
             {
+                RestoreCanceledHistoryQuery();
                 currentOperation = ++operationSerial;
                 Client.CancelAll();
                 Pending = null;
@@ -789,6 +820,10 @@ namespace miqgame.editor.WasmSplit
             ScheduleNextPoll(job.Status);
             if (!preserveMessage || previousStatus != job.Status)
                 SetInfo(message ?? DescribeJob(job));
+            // 采集/生成/分包阶段也可能保留本任务的旧版本，进入任务和状态变化时读取。
+            // 查询通过同一个 Pending 串行执行，不读取其他任务的 split-history。
+            if (versionsReadJobId != job.SplitJobId || versionsReadStatus != job.Status || !preserveMessage)
+                RefreshVersions(true);
             RaiseChanged();
         }
 
@@ -950,6 +985,7 @@ namespace miqgame.editor.WasmSplit
             if (operation != currentOperation) return false;
             if (result != null && result.IsCanceled)
             {
+                RestoreCanceledHistoryQuery();
                 Pending = null;
                 RaiseChanged();
                 return false;

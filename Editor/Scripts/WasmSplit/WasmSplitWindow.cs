@@ -22,7 +22,7 @@ namespace miqgame.editor.WasmSplit
 
         WasmSplitFlow flow;
         WasmSplitQrWindow qrWindow;
-        Vector2 formScroll, versionScroll, baseVersionScroll;
+        Vector2 formScroll, versionScroll, baseVersionScroll, taskScroll;
         GUIStyle titleStyle, sectionStyle, bodyStyle, mutedStyle, metricStyle, buttonStyle, primaryStyle, cellStyle;
         bool stylesAreDark;
         string rpkPath = string.Empty, packageName = string.Empty, developerVersion = string.Empty;
@@ -31,7 +31,7 @@ namespace miqgame.editor.WasmSplit
         bool showTaskDetails = true, showVersionDetails;
         WasmSplitHistoryVersion incrementalBaseVersion;
         string incrementalPackageName;
-        bool requireIncrementalBase, showBaseVersionPicker;
+        bool requireIncrementalBase, showBaseVersionPicker, historyRefreshPending;
         Page page;
         [SerializeField] string buildOutputRpkPath;
         [SerializeField] bool hasBuildSigningContext;
@@ -112,9 +112,13 @@ namespace miqgame.editor.WasmSplit
                 flow.Connect();
             }
             flow.Update();
-            if (page == Page.UploadForm && flow.IsConnected && !flow.IsForegroundBusy &&
-                WasmSplitRpkReader.IsIdentifier(packageName) && !flow.HasRequestedHistory)
+            if (page == Page.UploadForm && historyRefreshPending && flow.IsConnected && !flow.IsForegroundBusy &&
+                WasmSplitRpkReader.IsIdentifier(packageName))
+            {
+                // 只消费进入页面/展开列表时排队的一次刷新；失败或取消后不逐帧重试。
+                historyRefreshPending = false;
                 flow.LoadSplitHistory();
+            }
             if (qrWindow != null) qrWindow.Repaint();
         }
 
@@ -233,10 +237,13 @@ namespace miqgame.editor.WasmSplit
             {
                 var job = flow.Job;
                 bool showStage = job.Status != WasmSplitJobStatus.SplitSucceeded || flow.IsAwaitingSplitStatus || flow.IsAwaitingRetryStatus;
-                if (showStage) DrawStage(job, busy);
                 // 采集包生成失败时，不展示版本操作或首次分包入口。
                 bool showVersions = job.Status != WasmSplitJobStatus.GenerateFailed;
-                if (showVersions && (!showStage || (flow.Versions != null && flow.Versions.Count > 0)))
+                bool hasVersions = flow.Versions != null && flow.Versions.Count > 0;
+                bool scrollTask = showStage && showVersions && hasVersions;
+                if (scrollTask) taskScroll = EditorGUILayout.BeginScrollView(taskScroll);
+                if (showStage) DrawStage(job, busy);
+                if (showVersions && (!showStage || hasVersions))
                     DrawVersions(rect.height - 40f - (showStage ? 124f : 0f), busy);
                 else if (showVersions)
                 {
@@ -245,8 +252,10 @@ namespace miqgame.editor.WasmSplit
                     GUILayout.Space(18f);
                     GUILayout.Label("分包版本", sectionStyle);
                     GUILayout.Space(12f);
-                    GUILayout.Label("完成首次分包后，版本将显示在这里。", mutedStyle);
+                    GUILayout.Label(flow.IsLoadingVersions ? "正在读取当前任务的分包版本…" :
+                        flow.Versions == null ? "暂未取得当前任务的分包版本。" : "当前任务暂无分包版本。", mutedStyle);
                 }
+                if (scrollTask) EditorGUILayout.EndScrollView();
             }
             else
             {
@@ -269,6 +278,7 @@ namespace miqgame.editor.WasmSplit
             showTaskDetails = true;
             showVersionDetails = false;
             versionScroll = Vector2.zero;
+            taskScroll = Vector2.zero;
             flow.OpenJob(jobId, versionId);
         }
 
@@ -300,18 +310,17 @@ namespace miqgame.editor.WasmSplit
                 if (!string.IsNullOrEmpty(manifestNotice)) GUILayout.Label(manifestNotice, mutedStyle);
                 GUILayout.Space(8f);
                 GUILayout.Label("构建类型：" + (hasBuildSigningContext ? buildIsDebug ? "debug" : "release" : "请重新构建以读取"), mutedStyle);
-                if (WasmSplitApiClient.IsProductionEnvironment)
+                using (new EditorGUILayout.HorizontalScope())
                 {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        GUILayout.Label("签名目录", bodyStyle, GUILayout.Width(LabelWidth), GUILayout.Height(26f));
-                        EditorGUILayout.SelectableLabel(string.IsNullOrEmpty(buildSigningDirectory) ? "未配置" : buildSigningDirectory,
-                            cellStyle, GUILayout.Height(26f));
-                    }
-                    GUILayout.Label(buildIsDebug ? "线上 debug：尝试上传 debug 材料，取不到时警告并继续。" :
-                        "线上 release：必须上传 release 材料后才能创建任务。", mutedStyle);
+                    GUILayout.Label("本次签名目录", bodyStyle, GUILayout.Width(LabelWidth), GUILayout.Height(26f));
+                    string signingPath = "请重新构建以读取";
+                    if (hasBuildSigningContext)
+                        signingPath = WasmSplitSigningMaterial.TryGetDirectory(buildSigningDirectory, buildIsDebug,
+                            out var directory, out var signingError) ? directory : signingError;
+                    EditorGUILayout.SelectableLabel(signingPath, cellStyle, GUILayout.Height(26f));
                 }
-                else GUILayout.Label("预发环境：使用服务端 debug 签名，不上传本地签名材料。", mutedStyle);
+                GUILayout.Label(buildIsDebug ? "debug：尝试上传 debug 材料，取不到时警告并继续。" :
+                    "release：必须上传 release 材料后才能创建任务。", mutedStyle);
                 GUILayout.Space(22f);
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -392,7 +401,15 @@ namespace miqgame.editor.WasmSplit
                 HelpIcon("在新 RPK 第一次上传前选择同包名的历史成功版本，复用其采集覆盖数据。同一 RPK 会复用已有任务，后续上传不能切换该任务的基准。默认不使用基准；基准快照是否可用由服务端校验。");
                 using (new EditorGUI.DisabledScope(busy || !flow.IsConnected || !WasmSplitRpkReader.IsIdentifier(packageName)))
                     if (GUILayout.Button(showBaseVersionPicker ? "收起" : "选择历史版本", buttonStyle,
-                        GUILayout.Width(100f), GUILayout.Height(26f))) showBaseVersionPicker = !showBaseVersionPicker;
+                        GUILayout.Width(100f), GUILayout.Height(26f)))
+                    {
+                        showBaseVersionPicker = !showBaseVersionPicker;
+                        if (showBaseVersionPicker)
+                        {
+                            historyRefreshPending = true;
+                            baseVersionScroll = Vector2.zero;
+                        }
+                    }
                 using (new EditorGUI.DisabledScope(busy || (!requireIncrementalBase && incrementalBaseVersion == null)))
                     if (GUILayout.Button("不使用基准", buttonStyle, GUILayout.Width(90f), GUILayout.Height(26f))) ClearIncrementalBase();
             }
@@ -410,12 +427,16 @@ namespace miqgame.editor.WasmSplit
             }
             if (!showBaseVersionPicker) return;
             GUILayout.Space(10f);
-            if (!string.IsNullOrEmpty(flow.HistoryError))
+            if (flow.IsLoadingHistory)
+            {
+                GUILayout.Label("正在读取该游戏的成功分包版本…", mutedStyle);
+            }
+            else if (!string.IsNullOrEmpty(flow.HistoryError))
             {
                 EditorGUILayout.HelpBox(flow.HistoryError, MessageType.Warning);
                 using (new EditorGUI.DisabledScope(busy || !flow.IsConnected))
                     if (GUILayout.Button("重试读取历史", buttonStyle, GUILayout.Width(120f), GUILayout.Height(26f)))
-                        flow.LoadSplitHistory(flow.HistoryVersions != null && !string.IsNullOrEmpty(flow.HistoryNextCursor));
+                        flow.RetrySplitHistory();
             }
             else if (flow.HistoryVersions == null)
             {
@@ -426,7 +447,8 @@ namespace miqgame.editor.WasmSplit
             var versions = flow.HistoryVersions;
             bool showPinned = incrementalBaseVersion != null && incrementalBaseVersion.PackageName == packageName &&
                 (versions == null || !versions.Exists(item => item.SplitGameVersionId == incrementalBaseVersion.SplitGameVersionId));
-            if (versions != null && versions.Count == 0 && !showPinned)
+            if (!flow.IsLoadingHistory && string.IsNullOrEmpty(flow.HistoryError) &&
+                versions != null && versions.Count == 0 && !showPinned)
                 GUILayout.Label("该游戏暂无成功分包版本，可不使用基准直接上传。", mutedStyle);
             if (showPinned || (versions != null && versions.Count > 0))
             {
@@ -515,7 +537,6 @@ namespace miqgame.editor.WasmSplit
             hasBuildSigningContext = true;
             buildIsDebug = isDebugBuild;
             buildSigningDirectory = signingDirectory;
-            flow.SetHistoryPackage(null);
             BeginUploadForm();
             Repaint();
         }
@@ -525,12 +546,16 @@ namespace miqgame.editor.WasmSplit
             ClearIncrementalBase();
             if (qrWindow != null) qrWindow.Close();
             flow.ResetTask();
+            // 同包名再次新建也必须丢弃上次的历史快照，重新查询服务端。
+            flow.SetHistoryPackage(null);
             developerVersion = string.Empty;
             packageSummary = manifestNotice = string.Empty;
             packageIsLarge = false;
             showBaseVersionPicker = false;
             page = Page.UploadForm;
+            historyRefreshPending = true;
             formScroll = Vector2.zero;
+            taskScroll = Vector2.zero;
             ApplyRpkPath(buildOutputRpkPath);
         }
 
@@ -607,7 +632,7 @@ namespace miqgame.editor.WasmSplit
             using (new EditorGUILayout.HorizontalScope())
             {
                 GUILayout.Label("分包版本", sectionStyle);
-                HelpIcon("版本号只在当前任务内递增。新构建会创建新任务，首个产物仍可为 v1；请结合开发版本、RPK 指纹和版本 ID 区分不同构建。");
+                HelpIcon("只显示当前任务的分包版本，版本号在任务内递增。新构建会创建新任务，首个产物仍可为 v1；请结合开发版本、RPK 指纹和版本 ID 区分不同构建。");
                 GUILayout.FlexibleSpace();
                 using (new EditorGUI.DisabledScope(!flow.CanStartMissResplit))
                     if (GUILayout.Button("根据已上报miss函数重新分包", buttonStyle, GUILayout.Width(236f), GUILayout.Height(28f)))
@@ -629,7 +654,7 @@ namespace miqgame.editor.WasmSplit
             if (flow.Versions == null || flow.Versions.Count == 0)
             {
                 GUILayout.Space(18f);
-                GUILayout.Label(busy ? "正在读取分包版本…" : "暂无分包版本。", mutedStyle);
+                GUILayout.Label(flow.IsLoadingVersions ? "正在读取分包版本…" : "暂无分包版本。", mutedStyle);
             }
             else foreach (var version in flow.Versions)
             {

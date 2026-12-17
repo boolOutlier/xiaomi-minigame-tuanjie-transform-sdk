@@ -59,9 +59,7 @@ namespace miqgame.editor.WasmSplit
                 case "SIGNING_CERT_MISSING": return "签名材料缺少 certificate.pem，请检查 BuildProfile 的签名目录。";
                 case "SIGNING_FILE_INVALID": return "签名文件不可读取或超过 512 KiB，请检查 BuildProfile 的签名目录。";
                 case "INVALID_SIGNING_MATERIAL": return "签名私钥或证书无效，请确认 PEM 格式、RSA 私钥及证书公钥匹配。";
-                case "SIGNING_MATERIAL_REQUIRED": return WasmSplitApiClient.IsProductionEnvironment
-                    ? "服务端要求当前游戏的签名材料，请在 BuildProfile 配置签名文件目录并重新构建。"
-                    : "服务端默认签名不可用，请联系服务提供方处理后重试。";
+                case "SIGNING_MATERIAL_REQUIRED": return "服务端要求当前游戏的签名材料，请在 BuildProfile 配置签名文件目录并重新构建。";
                 case "SIGNING_UNAVAILABLE": return "服务端尚未启用签名上传能力，请联系服务端处理。";
                 default: return null;
             }
@@ -96,9 +94,6 @@ namespace miqgame.editor.WasmSplit
     {
         // 切换部署时只修改这里，窗口不暴露可编辑的服务地址。
         public const string ServiceBaseUrl = "https://preview-unity-wasm-split.s.migames.com";
-        // 临时联调开关，与部署地址一同维护；当前 preview 环境不上传本地签名。
-        // TODO: 正式上线时移除联调开关，按正式部署策略处理签名。
-        public const bool IsProductionEnvironment = false;
         public const string ApiPrefix = "/api/wasm-split";
         public const string HealthPath = "/healthz";
         public const string JobsPath = ApiPrefix + "/jobs";
@@ -378,8 +373,8 @@ namespace miqgame.editor.WasmSplit
                 activeRequests.Remove(handle);
                 request.Dispose();
                 var failure = new WasmSplitApiResult { TransportError = exception.Message };
-                // 延迟回调，避免调用方 Pending = Dispatch(...) 覆盖同步失败处理的结果。
-                EditorApplication.delayCall += () => done?.Invoke(failure);
+                // 保持异步回调，避免 Pending = Dispatch(...) 覆盖同步失败处理的结果。
+                CompleteOnNextEditorUpdate(() => done?.Invoke(failure));
                 return handle;
             }
             operation.completed += _ =>
@@ -410,10 +405,23 @@ namespace miqgame.editor.WasmSplit
                     request.Dispose();
                 }
 
-                EditorApplication.delayCall += () => done?.Invoke(result);
+                CompleteOnNextEditorUpdate(() => done?.Invoke(result));
             };
 
             return handle;
+        }
+
+        static void CompleteOnNextEditorUpdate(Action complete)
+        {
+            // delayCall 依赖 Inspector 更新，浮动窗口/后台编辑器可能已收到响应却迟迟不执行。
+            // update 不依赖 Inspector，仍延迟一个回合，保证调用方已保存 Pending。
+            EditorApplication.CallbackFunction nextUpdate = null;
+            nextUpdate = () =>
+            {
+                EditorApplication.update -= nextUpdate;
+                complete();
+            };
+            EditorApplication.update += nextUpdate;
         }
 
         static WasmSplitApiResult FinishJson(UnityWebRequest request, WasmSplitApiResult result)

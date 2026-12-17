@@ -201,16 +201,36 @@ namespace miqgame.editor
             }
         }
 
+        public const string SigningDocumentationUrl = "https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2122";
+
+        public static bool ValidateReleaseSigning(bool isDebugBuild, string signingDirectory)
+        {
+            if (isDebugBuild) return true;
+            if (WasmSplit.WasmSplitSigningMaterial.TryLoad(signingDirectory, false, out _, out var error)) return true;
+
+            string message = "release 构建必须配置有效的签名目录。\n" +
+                "请在 BuildProfile 的“签名信息 > 签名文件目录”选择根目录，" +
+                "其 release 子目录中必须包含可读取、非空的 private.pem 和 certificate.pem。\n\n" + error;
+            Debug.LogError(message + "\n签名配置文档：" + SigningDocumentationUrl);
+            if (!Application.isBatchMode && EditorUtility.DisplayDialog("缺少有效的 release 签名", message,
+                "查看签名文档", "返回配置"))
+                Application.OpenURL(SigningDocumentationUrl);
+            return false;
+        }
+
         public int QuickGameBuild()
         {
-            return QuickGameBuild(config == null || config.ProjectConf.buildType == 0);
+            bool isDebugBuild = config == null || config.ProjectConf.buildType == 0;
+            if (!ValidateReleaseSigning(isDebugBuild, config == null ? null : config.ProjectConf.signingFilePath)) return 1;
+            return QuickGameBuild(isDebugBuild);
         }
 
         int QuickGameBuild(bool isDebug)
         {
             Debug.Log("start QuickGameBuild");
+            // 命令只由本次 BuildProfile 构建类型决定，签名文件不改变 debug/release 的选择。
             var cmd = isDebug ? "qg build" : "qg release"; 
-            LogInfo(isDebug ? "构建Debug rpk..." : "构建release rpk..."); 
+            LogInfo(isDebug ? "构建 debug RPK（qg build）..." : "构建 release RPK（qg release）...");
             using (var process = CreatePlatformCmdProcess(cmd, gameDir))
             {
                 process.OutputDataReceived += (sender, arg) =>
@@ -261,6 +281,7 @@ namespace miqgame.editor
             string buildGameDirectory = gameDir;
             // 在主线程快照构建类型，后台不再通过 Unity Object 判断或读取配置。
             bool isDebugBuild = config == null || config.ProjectConf.buildType == 0;
+            if (!ValidateReleaseSigning(isDebugBuild, config == null ? null : config.ProjectConf.signingFilePath)) return;
             var finished = new TaskCompletionSource<bool>();
             currentTask = Task.Run(() =>
             {
@@ -331,6 +352,12 @@ namespace miqgame.editor
                             return;
                         }
                     }                
+                    if (onRpkBuilt != null && !WasmSplit.WasmSplitBuildOutput.TryPrepareRpkOutput(
+                        buildGameDirectory, out var prepareError))
+                    {
+                        LogErr(prepareError);
+                        return;
+                    }
                     var exitCode = QuickGameBuild(isDebugBuild);
                     Debug.Log($"[npm run]finished with exitCode:{exitCode}");
                     if (exitCode != 0)

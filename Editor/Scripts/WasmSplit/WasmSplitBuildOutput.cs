@@ -12,9 +12,56 @@ namespace miqgame.editor.WasmSplit
             return Path.GetFullPath(Path.Combine(resolved, "minigame"));
         }
 
+        public static bool TryPrepareRpkOutput(string gameDirectory, out string error)
+        {
+            if (!TryGetRpkPaths(gameDirectory, out var paths, out error)) return false;
+            try
+            {
+                // 只清理当前包名的两个生成文件，后续才能确认候选来自本次 CLI，而非遗留产物。
+                foreach (string path in paths) File.Delete(path);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "无法清理本次 RPK 构建的候选产物：" + exception.Message;
+                return false;
+            }
+        }
+
         public static bool TryGetBuiltRpk(string gameDirectory, bool isDebugBuild, out string rpkPath, out string error)
         {
             rpkPath = null;
+            if (!TryGetRpkPaths(gameDirectory, out var paths, out error)) return false;
+            string builtPath = null;
+            foreach (string path in paths)
+            {
+                if (!File.Exists(path)) continue;
+                if (builtPath != null)
+                {
+                    error = "本次构建同时生成了 .rpk 和 .signed.rpk，无法确定用于分包的整包，请检查 QG CLI 输出。";
+                    return false;
+                }
+                builtPath = path;
+            }
+            string command = isDebugBuild ? "qg build" : "qg release";
+            if (builtPath == null)
+            {
+                error = command + " 已完成，但未生成当前包名的 RPK：" + string.Join(" 或 ", paths);
+                return false;
+            }
+            if (!WasmSplitRpkReader.TryValidatePackage(builtPath, out _, out error))
+            {
+                error = "本次构建产物无效：" + builtPath + "（" + error + "）";
+                return false;
+            }
+            // 由调用方确认 CLI 成功；两个候选已在构建前清理，只接受实际生成的唯一产物。
+            rpkPath = Path.GetFullPath(builtPath);
+            return true;
+        }
+
+        static bool TryGetRpkPaths(string gameDirectory, out string[] paths, out string error)
+        {
+            paths = null;
             error = null;
             string manifestPath = Path.Combine(gameDirectory, "src", "manifest.json");
             if (!File.Exists(manifestPath)) manifestPath = Path.Combine(gameDirectory, "manifest.json");
@@ -32,19 +79,14 @@ namespace miqgame.editor.WasmSplit
             }
             catch (Exception exception)
             {
-                error = "RPK 打包已完成，但无法读取生成工程的 manifest：" + manifestPath + "（" + exception.Message + "）";
+                error = "无法读取生成工程的 manifest：" + manifestPath + "（" + exception.Message + "）";
                 return false;
             }
-            // qg release 的正式产物带 .signed 后缀，不能回退到同目录遗留的 debug 整包。
-            string fileName = packageName + (isDebugBuild ? ".rpk" : ".signed.rpk");
-            string path = Path.Combine(gameDirectory, "dist", fileName);
-            if (!WasmSplitRpkReader.TryValidatePackage(path, out _, out error))
+            paths = new[]
             {
-                error = "未找到有效的本次构建产物：" + path + "（" + error + "）";
-                return false;
-            }
-            // 由调用方确认 CLI 成功；允许 CLI 复用有效产物，不以文件修改时间推断构建结果。
-            rpkPath = Path.GetFullPath(path);
+                Path.Combine(gameDirectory, "dist", packageName + ".rpk"),
+                Path.Combine(gameDirectory, "dist", packageName + ".signed.rpk"),
+            };
             return true;
         }
     }

@@ -107,7 +107,7 @@ namespace miqgame.editor
 
                 this.formCheckbox("compressDataPackage", "压缩首包资源(?)", "将首包资源Brotli压缩, 降低资源大小.");
                 this.formCheckbox("enableWasmSplit", "进行WASM分包",
-                    "线上 WASM 分包使用“签名信息 > 签名文件目录”中配置的根目录，为采集包和发布包重新签名。\n\n" +
+                    "WASM 分包使用“签名信息 > 签名文件目录”中配置的根目录，为采集包和发布包重新签名。\n\n" +
                     "release：根目录下须有 release/private.pem 和 release/certificate.pem；缺失或无法读取时不能继续。\n" +
                     "debug：尝试读取 debug/private.pem 和 debug/certificate.pem；缺失或无法读取时仅警告并继续。",
                     showHelpIcon: true);
@@ -125,22 +125,35 @@ namespace miqgame.editor
             if (foldSignInfo)
             {
                 EditorGUILayout.BeginVertical("frameBox", GUILayout.ExpandWidth(true));
-                var curPath = formInputData.ContainsKey("signingFilePath")? formInputData["signingFilePath"]:"";
-                PathInput("signingFilePath", "签名文件目录",null,Application.dataPath, "签名目录",false);
-                var path = formInputData["signingFilePath"];
-                if (Directory.Exists(path))
+                PathInput("signingFilePath", "签名文件目录",
+                    "选择签名根目录；按当前构建类型仅使用 debug 或 release 子目录中的 private.pem 和 certificate.pem。",
+                    Application.dataPath, "签名目录",false);
+                bool isDebugBuild = getDataInputInt("buildType") == 0;
+                string signingType = isDebugBuild ? "debug" : "release";
+                bool hasDirectory = WasmSplit.WasmSplitSigningMaterial.TryGetDirectory(formInputData["signingFilePath"],
+                    isDebugBuild, out var path, out var signingError);
+                bool hasSigningFiles = false;
+                GUILayout.Label("本次构建使用 " + signingType + " 子目录");
+                if (hasDirectory)
                 {
-                    var debugPrivPath = Path.Combine(path, "debug", "private.pem");
-                    FilePathExistLabel(debugPrivPath, "[OK]", "[缺失]");
-
-                    var debugCertPath = Path.Combine(path, "debug", "certificate.pem");
-                    FilePathExistLabel(debugCertPath,"[OK]","[缺失]");
-
-                    var releasePrivPath = Path.Combine(path, "release", "private.pem");
-                    FilePathExistLabel(releasePrivPath, "[OK]", "[缺失]");
-
-                    var releaseCertPath = Path.Combine(path, "release", "certificate.pem");
-                    FilePathExistLabel(releaseCertPath, "[OK]", "[缺失]");
+                    string privateKeyPath = Path.Combine(path, "private.pem");
+                    string certificatePath = Path.Combine(path, "certificate.pem");
+                    FilePathExistLabel(privateKeyPath, "[OK]", "[缺失]");
+                    FilePathExistLabel(certificatePath, "[OK]", "[缺失]");
+                    hasSigningFiles = File.Exists(privateKeyPath) && File.Exists(certificatePath);
+                }
+                if (!hasSigningFiles)
+                {
+                    string message = isDebugBuild
+                        ? "debug 签名材料未配置或缺失；分包上传时会警告并继续。"
+                        : "release 构建必须选择签名根目录，并在 release 子目录中放置 private.pem 和 certificate.pem。";
+                    if (!hasDirectory) message += "\n" + signingError;
+                    EditorGUILayout.HelpBox(message, isDebugBuild ? MessageType.Warning : MessageType.Error);
+                }
+                if (!isDebugBuild || !hasSigningFiles)
+                {
+                    if (GUILayout.Button("查看小米签名配置文档"))
+                        Application.OpenURL(MiCLIWindow.SigningDocumentationUrl);
                 }
                 EditorGUILayout.EndVertical();
             }

@@ -11,15 +11,10 @@ namespace miqgame.editor.WasmSplit
         public byte[] PrivateKey { get; private set; }
         public byte[] Certificate { get; private set; }
 
-        public static bool IsRequired(bool isDebugBuild)
+        public static bool TryGetDirectory(string signingDirectory, bool isDebugBuild,
+            out string directory, out string error)
         {
-            return WasmSplitApiClient.IsProductionEnvironment && !isDebugBuild;
-        }
-
-        public static bool TryLoad(string signingDirectory, bool isDebugBuild,
-            out WasmSplitSigningMaterial material, out string error)
-        {
-            material = null;
+            directory = null;
             error = null;
             if (string.IsNullOrWhiteSpace(signingDirectory))
             {
@@ -32,8 +27,24 @@ namespace miqgame.editor.WasmSplit
                 string root = signingDirectory;
                 if (!Path.IsPathRooted(root))
                     root = Path.Combine(Path.GetDirectoryName(Application.dataPath), root);
-                string directory = Path.Combine(Path.GetFullPath(root), isDebugBuild ? "debug" : "release");
-                // 使用 BuildProfile 既有目录结构，release 不回退到 debug 材料。
+                directory = Path.Combine(Path.GetFullPath(root), isDebugBuild ? "debug" : "release");
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "签名目录无效：" + exception.Message;
+                return false;
+            }
+        }
+
+        public static bool TryLoad(string signingDirectory, bool isDebugBuild,
+            out WasmSplitSigningMaterial material, out string error)
+        {
+            material = null;
+            if (!TryGetDirectory(signingDirectory, isDebugBuild, out var directory, out error)) return false;
+            try
+            {
+                // 与 BuildProfile 和分包窗口共用目录规则，只读取本次构建类型对应的材料。
                 material = new WasmSplitSigningMaterial
                 {
                     PrivateKey = ReadPem(Path.Combine(directory, "private.pem")),

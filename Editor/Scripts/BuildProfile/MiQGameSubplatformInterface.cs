@@ -202,12 +202,8 @@ namespace miqgame.editor
                 bool enableWasmSplit = settings.EnableWasmSplit;
                 bool isDebugBuild = config.ProjectConf.buildType == 0;
                 string signingDirectory = config.ProjectConf.signingFilePath;
-                if (enableWasmSplit && WasmSplit.WasmSplitSigningMaterial.IsRequired(isDebugBuild) &&
-                    !WasmSplit.WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out _, out var signingError))
-                {
-                    Debug.LogError("无法开始线上 release WASM 分包：" + signingError);
+                if (!MiCLIWindow.ValidateReleaseSigning(isDebugBuild, signingDirectory))
                     return BuildMiniGameError.PlayerBuildFailed;
-                }
                 var dst = Util.ResolveBuildPath(config.ProjectConf.DST);
                 var exportResult = ConvertCore.DoExport(config);
                 //ConvertCore.PostProcess postProcess = () =>
