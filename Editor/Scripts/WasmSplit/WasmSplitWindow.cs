@@ -40,10 +40,16 @@ namespace miqgame.editor.WasmSplit
         string pendingBuildRpkPath;
         bool pendingBuildIsDebug;
         string pendingBuildSigningDirectory;
+        string releaseSigningJobId, releaseSigningDirectory;
         bool UsesBuildOutput => !string.IsNullOrEmpty(buildOutputRpkPath);
 
         public static void OpenForBuild(string rpkPath, bool isDebugBuild, string signingDirectory)
         {
+            if (!isDebugBuild)
+            {
+                Debug.LogError("WASM 分包仅支持 debug RPK；请先完成 debug 分包，再在版本详情中生成 release RPK。");
+                return;
+            }
             if (!WasmSplitRpkReader.TryValidatePackage(rpkPath, out _, out var error))
             {
                 Debug.LogError("无法打开本次构建的 WASM 分包：" + error);
@@ -94,6 +100,7 @@ namespace miqgame.editor.WasmSplit
             SaveFormPrefs();
             flow.Dispose();
             flow = null;
+            ClearReleaseSigningSelection();
         }
 
         void OnEditorUpdate()
@@ -240,7 +247,7 @@ namespace miqgame.editor.WasmSplit
                 // 采集包生成失败时，不展示版本操作或首次分包入口。
                 bool showVersions = job.Status != WasmSplitJobStatus.GenerateFailed;
                 bool hasVersions = flow.Versions != null && flow.Versions.Count > 0;
-                bool scrollTask = showStage && showVersions && hasVersions;
+                bool scrollTask = hasVersions && showVersions && (showStage || showVersionDetails);
                 if (scrollTask) taskScroll = EditorGUILayout.BeginScrollView(taskScroll);
                 if (showStage) DrawStage(job, busy);
                 if (showVersions && (!showStage || hasVersions))
@@ -319,8 +326,7 @@ namespace miqgame.editor.WasmSplit
                             out var directory, out var signingError) ? directory : signingError;
                     EditorGUILayout.SelectableLabel(signingPath, cellStyle, GUILayout.Height(26f));
                 }
-                GUILayout.Label(buildIsDebug ? "debug：尝试上传 debug 材料，取不到时警告并继续。" :
-                    "release：必须上传 release 材料后才能创建任务。", mutedStyle);
+                GUILayout.Label("debug 签名取不到时警告并继续；release RPK 在分包版本详情中生成。", mutedStyle);
                 GUILayout.Space(22f);
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -544,6 +550,7 @@ namespace miqgame.editor.WasmSplit
         void BeginUploadForm()
         {
             ClearIncrementalBase();
+            ClearReleaseSigningSelection();
             if (qrWindow != null) qrWindow.Close();
             flow.ResetTask();
             // 同包名再次新建也必须丢弃上次的历史快照，重新查询服务端。
@@ -649,7 +656,7 @@ namespace miqgame.editor.WasmSplit
             GUILayout.Space(6f);
             DrawVersionColumns(GUILayoutUtility.GetRect(0f, 28f, GUILayout.ExpandWidth(true)), null);
             DrawSeparator();
-            float tableHeight = Mathf.Max(80f, availableHeight - (showVersionDetails ? 320f : 230f));
+            float tableHeight = Mathf.Max(80f, availableHeight - (showVersionDetails ? 510f : 230f));
             versionScroll = EditorGUILayout.BeginScrollView(versionScroll, GUILayout.Height(tableHeight));
             if (flow.Versions == null || flow.Versions.Count == 0)
             {
@@ -683,7 +690,7 @@ namespace miqgame.editor.WasmSplit
                 using (new EditorGUI.DisabledScope(busy || selected == null || !selected.IsReady))
                 {
                     if (GUILayout.Button("查看二维码", buttonStyle, GUILayout.Width(112f), GUILayout.Height(ButtonHeight))) OpenQr(true);
-                    if (PrimaryButton("下载发布 RPK", 144f)) DownloadVersionPackage(selected);
+                    if (PrimaryButton("下载 debug RPK", 144f)) DownloadVersionPackage(selected);
                 }
             }
             GUILayout.Space(12f);
@@ -700,7 +707,67 @@ namespace miqgame.editor.WasmSplit
                 }
                 GUILayout.Label("版本基准：" + (selected.BaseSplitGameVersionId ?? job.BaseSplitGameVersionId ?? "无"), mutedStyle);
                 GUILayout.Label("创建时间：" + (string.IsNullOrEmpty(selected.CreatedAt) ? "—" : FormatTime(selected.CreatedAt)), mutedStyle);
+                GUILayout.Space(16f);
+                DrawReleasePackageForm(selected, busy);
             }
+        }
+
+        void DrawReleasePackageForm(WasmSplitVersion version, bool busy)
+        {
+            // 同一任务内切换版本时保留已选的签名目录；换到其他任务才清空，避免沿用到无关构建。
+            if (releaseSigningJobId != flow.Job.SplitJobId)
+            {
+                ClearReleaseSigningSelection();
+                releaseSigningJobId = flow.Job.SplitJobId;
+            }
+            GUILayout.Label("release 发布包", sectionStyle);
+            GUILayout.Space(6f);
+            GUILayout.Label("选择 release 签名目录，为当前版本生成 release RPK。目录下须有 " +
+                WasmSplitSigningMaterial.PrivateKeyFileName + " 和 " + WasmSplitSigningMaterial.CertificateFileName + "。", mutedStyle);
+            using (new EditorGUI.DisabledScope(busy || !flow.IsConnected || !version.IsReady))
+            {
+                DrawReleaseSigningDirectory();
+                string missing = WasmSplitSigningMaterial.DescribeMissingFiles(releaseSigningDirectory);
+                if (!string.IsNullOrEmpty(releaseSigningDirectory) && missing != null)
+                    EditorGUILayout.HelpBox(missing + "无法生成 release RPK，请选择其他目录。", MessageType.Warning);
+                GUILayout.Space(8f);
+                using (new EditorGUI.DisabledScope(missing != null))
+                    if (PrimaryButton("生成并下载 release RPK", 200f)) DownloadReleaseVersionPackage(version);
+            }
+            GUILayout.Space(6f);
+            GUILayout.Label("签名文件仅用于本次生成。下载后请自行上传至小米开发者后台发布。", mutedStyle);
+        }
+
+        void DrawReleaseSigningDirectory()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("签名目录", bodyStyle, GUILayout.Width(80f), GUILayout.Height(26f));
+                EditorGUILayout.SelectableLabel(string.IsNullOrEmpty(releaseSigningDirectory)
+                    ? "请选择包含 " + WasmSplitSigningMaterial.PrivateKeyFileName + " 和 " + WasmSplitSigningMaterial.CertificateFileName + " 的目录"
+                    : releaseSigningDirectory, cellStyle, GUILayout.Height(26f));
+                if (GUILayout.Button("选择…", buttonStyle, GUILayout.Width(64f), GUILayout.Height(26f)))
+                {
+                    string directory = string.IsNullOrEmpty(releaseSigningDirectory)
+                        ? DefaultReleaseSigningDirectory() : releaseSigningDirectory;
+                    string selected = EditorUtility.OpenFolderPanel("选择 release 签名目录", directory, string.Empty);
+                    if (!string.IsNullOrEmpty(selected)) releaseSigningDirectory = selected;
+                }
+            }
+        }
+
+        // 尚未选择时，优先定位到本次构建在 BuildProfile 中配置的 release 子目录。
+        string DefaultReleaseSigningDirectory()
+        {
+            string projectRoot = Path.GetDirectoryName(Application.dataPath);
+            if (!WasmSplitSigningMaterial.TryGetDirectory(buildSigningDirectory, false, out var releaseDirectory, out _))
+                return projectRoot;
+            return Directory.Exists(releaseDirectory) ? releaseDirectory : projectRoot;
+        }
+
+        void ClearReleaseSigningSelection()
+        {
+            releaseSigningJobId = releaseSigningDirectory = null;
         }
 
         void DrawVersionColumns(Rect rect, WasmSplitVersion version)
@@ -969,8 +1036,17 @@ namespace miqgame.editor.WasmSplit
         void DownloadVersionPackage(WasmSplitVersion version)
         {
             string fingerprint = string.IsNullOrEmpty(flow.Job?.PackageSha256) ? "build" : ShortFingerprint(flow.Job.PackageSha256);
-            string path = ChooseSavePath("保存发布包（任务内 v" + version.VersionNo + "）", "game-" + fingerprint + "-v" + version.VersionNo + ".rpk");
+            string path = ChooseSavePath("保存 debug 分包 RPK（任务内 v" + version.VersionNo + "）", "game-" + fingerprint + "-v" + version.VersionNo + ".rpk");
             if (!string.IsNullOrEmpty(path)) flow.DownloadVersionPackage(version.SplitGameVersionId, path);
+        }
+
+        void DownloadReleaseVersionPackage(WasmSplitVersion version)
+        {
+            string fingerprint = string.IsNullOrEmpty(flow.Job?.PackageSha256) ? "build" : ShortFingerprint(flow.Job.PackageSha256);
+            string path = ChooseSavePath("保存 release 分包 RPK（任务内 v" + version.VersionNo + "）",
+                "game-" + fingerprint + "-v" + version.VersionNo + ".signed.rpk");
+            if (!string.IsNullOrEmpty(path))
+                flow.DownloadReleaseVersionPackage(version.SplitGameVersionId, releaseSigningDirectory, path);
         }
 
         string ChooseSavePath(string title, string defaultName)
@@ -1002,6 +1078,11 @@ namespace miqgame.editor.WasmSplit
             if (!hasBuildSigningContext)
             {
                 error = "请通过 BuildProfile 重新构建，以读取本次构建类型和签名配置。";
+                return false;
+            }
+            if (!buildIsDebug)
+            {
+                error = "WASM 分包仅支持 debug RPK，请通过 BuildProfile 重新构建 debug 包。";
                 return false;
             }
             if (rpkPath != buildOutputRpkPath)

@@ -173,6 +173,11 @@ namespace miqgame.editor.WasmSplit
             return VersionsPath(jobId) + "/" + Escape(versionId) + "/package";
         }
 
+        public static string ReleaseVersionPackagePath(string jobId, string versionId)
+        {
+            return VersionsPath(jobId) + "/" + Escape(versionId) + "/release-package";
+        }
+
         public static string VersionQrCodePath(string jobId, string versionId)
         {
             return VersionsPath(jobId) + "/" + Escape(versionId) + "/qrcode.png";
@@ -207,16 +212,7 @@ namespace miqgame.editor.WasmSplit
         {
             if (string.IsNullOrWhiteSpace(gameId))
                 throw new ArgumentException("上传签名必须提供当前工程的 gameId", nameof(gameId));
-            if (privateKey == null || privateKey.Length == 0 || privateKey.Length > WasmSplitSigningMaterial.MaxPemBytes)
-                throw new ArgumentException("签名私钥必须非空且不超过 512 KiB", nameof(privateKey));
-            if (certificate == null || certificate.Length == 0 || certificate.Length > WasmSplitSigningMaterial.MaxPemBytes)
-                throw new ArgumentException("签名证书必须非空且不超过 512 KiB", nameof(certificate));
-
-            var sections = new List<IMultipartFormSection>
-            {
-                new MultipartFormFileSection("privateKey", privateKey, "private.pem", "application/x-pem-file"),
-                new MultipartFormFileSection("certificate", certificate, "certificate.pem", "application/x-pem-file"),
-            };
+            var sections = CreateSigningSections(privateKey, certificate);
             var request = UnityWebRequest.Post(BuildUrl(ApiPrefix + "/games/" + Escape(gameId) + "/signature"), sections);
             request.timeout = JsonTimeoutSeconds;
             return Dispatch(request, "上传游戏签名", done, FinishJson);
@@ -290,7 +286,30 @@ namespace miqgame.editor.WasmSplit
         public WasmSplitRequest DownloadVersionPackage(string jobId, string versionId, string destPath,
             Action<WasmSplitApiResult> done)
         {
-            return DownloadToFile(VersionPackagePath(jobId, versionId), destPath, "下载发布包", done);
+            return DownloadToFile(VersionPackagePath(jobId, versionId), destPath, "下载 debug 分包 RPK", done);
+        }
+
+        public WasmSplitRequest DownloadReleaseVersionPackage(string jobId, string versionId, byte[] privateKey,
+            byte[] certificate, string destPath, Action<WasmSplitApiResult> done)
+        {
+            var request = UnityWebRequest.Post(BuildUrl(ReleaseVersionPackagePath(jobId, versionId)),
+                CreateSigningSections(privateKey, certificate));
+            // POST 的默认内存下载器替换为文件下载器，发布包不整包驻留内存。
+            request.downloadHandler.Dispose();
+            return DownloadToFile(request, destPath, "生成并下载 release RPK", done);
+        }
+
+        static List<IMultipartFormSection> CreateSigningSections(byte[] privateKey, byte[] certificate)
+        {
+            if (privateKey == null || privateKey.Length == 0 || privateKey.Length > WasmSplitSigningMaterial.MaxPemBytes)
+                throw new ArgumentException("签名私钥必须非空且不超过 512 KiB", nameof(privateKey));
+            if (certificate == null || certificate.Length == 0 || certificate.Length > WasmSplitSigningMaterial.MaxPemBytes)
+                throw new ArgumentException("签名证书必须非空且不超过 512 KiB", nameof(certificate));
+            return new List<IMultipartFormSection>
+            {
+                new MultipartFormFileSection("privateKey", privateKey, "private.pem", "application/x-pem-file"),
+                new MultipartFormFileSection("certificate", certificate, "certificate.pem", "application/x-pem-file"),
+            };
         }
 
         public static T ParseJson<T>(WasmSplitApiResult result) where T : class
@@ -331,10 +350,19 @@ namespace miqgame.editor.WasmSplit
         WasmSplitRequest DownloadToFile(string path, string destPath, string label, Action<WasmSplitApiResult> done)
         {
             var request = new UnityWebRequest(BuildUrl(path), UnityWebRequest.kHttpVerbGET);
+            return DownloadToFile(request, destPath, label, done);
+        }
+
+        WasmSplitRequest DownloadToFile(UnityWebRequest request, string destPath, string label, Action<WasmSplitApiResult> done)
+        {
             request.downloadHandler = new DownloadHandlerFile(destPath);
             request.timeout = DownloadTimeoutSeconds;
 
-            return Dispatch(request, label, done, (req, result) =>
+            return Dispatch(request, label, result =>
+            {
+                if (!result.IsSuccess) DeleteFileQuietly(destPath);
+                done?.Invoke(result);
+            }, (req, result) =>
             {
                 if (result.IsCanceled)
                 {
@@ -342,7 +370,9 @@ namespace miqgame.editor.WasmSplit
                     return result;
                 }
 
-                bool codeOk = result.HttpStatus == 200 && string.IsNullOrEmpty(result.TransportError);
+                string contentType = req.GetResponseHeader("Content-Type") ?? string.Empty;
+                bool codeOk = result.HttpStatus == 200 && string.IsNullOrEmpty(result.TransportError) &&
+                    contentType.IndexOf("json", StringComparison.OrdinalIgnoreCase) < 0;
                 if (!codeOk)
                 {
                     // DownloadHandlerFile 会把错误正文写进目标文件，解析后删除，避免落成假 RPK。

@@ -169,6 +169,12 @@ namespace miqgame.editor.WasmSplit
         {
             if (!PrepareForeground() || !RequireConnection()) return;
             UploadBaseError = null;
+            if (!isDebugBuild)
+            {
+                SetError("WASM 分包仅接受 BuildProfile 的 debug 构建产物；release RPK 请在分包版本详情中生成。");
+                completed?.Invoke(false);
+                return;
+            }
 
             string gameId = ProjectGameId;
             if (string.IsNullOrEmpty(gameId))
@@ -197,12 +203,6 @@ namespace miqgame.editor.WasmSplit
             WasmSplitSigningMaterial signingMaterial = null;
             if (!WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out signingMaterial, out error))
             {
-                if (!isDebugBuild)
-                {
-                    SetError("release 必须提供签名材料：" + error);
-                    completed?.Invoke(false);
-                    return;
-                }
                 Debug.LogWarning("[WasmSplit] 未取得 debug 签名材料，跳过签名上传并继续创建任务：" + error);
             }
 
@@ -676,7 +676,7 @@ namespace miqgame.editor.WasmSplit
             if (Job == null || !IsReadyVersion(versionId) || !PrepareForeground()) return;
 
             string partPath = destPath + ".part";
-            int operation = BeginOperation("下载发布包");
+            int operation = BeginOperation("下载 debug 分包 RPK");
             Pending = Client.DownloadVersionPackage(Job.SplitJobId, versionId, partPath, result =>
             {
                 if (!IsCurrent(operation, result)) return;
@@ -684,29 +684,70 @@ namespace miqgame.editor.WasmSplit
                 Pending = null;
                 if (!result.IsSuccess)
                 {
-                    SetError("下载发布包失败：" + result.DescribeFailure());
+                    SetError("下载 debug 分包 RPK 失败：" + result.DescribeFailure());
                     return;
                 }
 
-                CommitDownload(partPath, destPath, "发布包");
+                CommitDownload(partPath, destPath, "debug 分包 RPK");
             });
+        }
+
+        public void DownloadReleaseVersionPackage(string versionId, string signingDirectory, string destPath)
+        {
+            if (Job == null || !IsReadyVersion(versionId) || !PrepareForeground() || !RequireConnection()) return;
+            if (!WasmSplitSigningMaterial.TryLoadDirectory(signingDirectory, out var material, out var error))
+            {
+                SetError(error);
+                return;
+            }
+
+            string partPath = destPath + ".part";
+            int operation = BeginOperation("生成并下载 release RPK");
+            // 材料仅用于这个版本的本次请求，不覆盖游戏级 debug 签名，也不改变任务或分包版本。
+            Pending = Client.DownloadReleaseVersionPackage(Job.SplitJobId, versionId, material.PrivateKey, material.Certificate,
+                partPath, result =>
+                {
+                    if (!IsCurrent(operation, result)) return;
+                    Pending = null;
+                    if (!result.IsSuccess)
+                    {
+                        SetError("生成 release RPK 失败：" + DescribeReleaseSigningFailure(result));
+                        return;
+                    }
+
+                    CommitDownload(partPath, destPath, "release RPK");
+                });
+        }
+
+        // release 发布包的签名材料来自版本详情中选择的目录，提示不指向 BuildProfile 签名目录。
+        static string DescribeReleaseSigningFailure(WasmSplitApiResult result)
+        {
+            switch (result.ErrorCode)
+            {
+                case "SIGNING_KEY_MISSING": return "签名目录下缺少 " + WasmSplitSigningMaterial.PrivateKeyFileName + "。";
+                case "SIGNING_CERT_MISSING": return "签名目录下缺少 " + WasmSplitSigningMaterial.CertificateFileName + "。";
+                case "SIGNING_FILE_INVALID": return "签名目录下的 PEM 文件不可读取或超过 512 KiB。";
+                case "SIGNING_UNAVAILABLE": return "服务端签名暂不可用，请稍后重试。";
+                default: return result.DescribeFailure();
+            }
         }
 
         // 下载先落临时文件，成功后才替换正式文件，避免半包覆盖旧产物。
         void CommitDownload(string partPath, string destPath, string label)
         {
+            // 标签以英文结尾时补一个空格，避免出现“RPK已保存到”。
+            string gap = label.Length > 0 && label[label.Length - 1] < 0x80 ? " " : string.Empty;
             try
             {
                 if (File.Exists(destPath)) File.Delete(destPath);
                 File.Move(partPath, destPath);
-                SetInfo(label + "已保存到 " + destPath);
+                SetInfo(label + gap + "已保存到 " + destPath);
             }
             catch (Exception exception)
             {
-                SetError(label + "保存失败：" + exception.Message + "（临时文件保留在 " + partPath + "）");
+                SetError(label + gap + "保存失败：" + exception.Message + "（临时文件保留在 " + partPath + "）");
             }
         }
-
         /// <summary>清空窗口中的任务上下文，不触碰服务端任务。</summary>
         public void ResetTask()
         {

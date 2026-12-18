@@ -202,6 +202,18 @@ namespace miqgame.editor
                 bool enableWasmSplit = settings.EnableWasmSplit;
                 bool isDebugBuild = config.ProjectConf.buildType == 0;
                 string signingDirectory = config.ProjectConf.signingFilePath;
+                if (enableWasmSplit && !isDebugBuild)
+                {
+                    // 勾选状态留给下一次 debug 构建；release 发布包由服务端基于 debug 分包版本生成。
+                    Debug.Log("当前为 release 构建，已跳过 WASM 分包。");
+                    enableWasmSplit = false;
+                }
+                else if (enableWasmSplit && (options & BuildOptions.Development) != 0)
+                {
+                    // Development Build 不生成 symbols 文件，服务端无法据此拆分；同样保留勾选，留给下一次普通 debug 构建。
+                    Debug.Log("当前为 Development Build，未生成 symbols 文件，已跳过 WASM 分包。");
+                    enableWasmSplit = false;
+                }
                 if (!MiCLIWindow.ValidateReleaseSigning(isDebugBuild, signingDirectory))
                     return BuildMiniGameError.PlayerBuildFailed;
                 var dst = Util.ResolveBuildPath(config.ProjectConf.DST);

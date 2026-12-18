@@ -7,6 +7,8 @@ namespace miqgame.editor.WasmSplit
     public sealed class WasmSplitSigningMaterial
     {
         public const int MaxPemBytes = 512 * 1024;
+        public const string PrivateKeyFileName = "private.pem";
+        public const string CertificateFileName = "certificate.pem";
 
         public byte[] PrivateKey { get; private set; }
         public byte[] Certificate { get; private set; }
@@ -42,19 +44,59 @@ namespace miqgame.editor.WasmSplit
         {
             material = null;
             if (!TryGetDirectory(signingDirectory, isDebugBuild, out var directory, out error)) return false;
+            return TryLoadDirectory(directory, out material, out error);
+        }
+
+        /// <summary>读取目录下的 private.pem 与 certificate.pem，用于生成单个版本的 release 发布包。</summary>
+        public static bool TryLoadDirectory(string directory, out WasmSplitSigningMaterial material, out string error)
+        {
+            material = null;
+            error = DescribeMissingFiles(directory);
+            if (error != null) return false;
+            return TryLoadFiles(Path.Combine(directory, PrivateKeyFileName), Path.Combine(directory, CertificateFileName),
+                out material, out error);
+        }
+
+        /// <summary>返回目录下缺失的 PEM 文件说明；目录未选择或文件缺失时非空，齐全时为 null。</summary>
+        public static string DescribeMissingFiles(string directory)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return "请选择签名目录。";
             try
             {
-                // 与 BuildProfile 和分包窗口共用目录规则，只读取本次构建类型对应的材料。
+                string missing = null;
+                if (!File.Exists(Path.Combine(directory, PrivateKeyFileName))) missing = PrivateKeyFileName;
+                if (!File.Exists(Path.Combine(directory, CertificateFileName)))
+                    missing = missing == null ? CertificateFileName : missing + "、" + CertificateFileName;
+                return missing == null ? null : "签名目录下缺少 " + missing + "。";
+            }
+            catch (Exception exception)
+            {
+                return "签名目录无效：" + exception.Message;
+            }
+        }
+
+        public static bool TryLoadFiles(string privateKeyPath, string certificatePath,
+            out WasmSplitSigningMaterial material, out string error)
+        {
+            material = null;
+            error = null;
+            if (string.IsNullOrWhiteSpace(privateKeyPath) || string.IsNullOrWhiteSpace(certificatePath))
+            {
+                error = "请同时选择签名私钥和证书 PEM 文件。";
+                return false;
+            }
+            try
+            {
                 material = new WasmSplitSigningMaterial
                 {
-                    PrivateKey = ReadPem(Path.Combine(directory, "private.pem")),
-                    Certificate = ReadPem(Path.Combine(directory, "certificate.pem")),
+                    PrivateKey = ReadPem(privateKeyPath),
+                    Certificate = ReadPem(certificatePath),
                 };
                 return true;
             }
             catch (Exception exception)
             {
-                error = "读取 " + (isDebugBuild ? "debug" : "release") + " 签名材料失败：" + exception.Message;
+                error = "读取签名材料失败：" + exception.Message;
                 return false;
             }
         }

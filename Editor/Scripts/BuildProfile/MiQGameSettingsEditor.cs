@@ -106,14 +106,23 @@ namespace miqgame.editor
                 }
 
                 this.formCheckbox("compressDataPackage", "压缩首包资源(?)", "将首包资源Brotli压缩, 降低资源大小.");
-                this.formCheckbox("enableWasmSplit", "进行WASM分包",
-                    "WASM 分包使用“签名信息 > 签名文件目录”中配置的根目录，为采集包和发布包重新签名。\n\n" +
-                    "release：根目录下须有 release/private.pem 和 release/certificate.pem；缺失或无法读取时不能继续。\n" +
-                    "debug：尝试读取 debug/private.pem 和 debug/certificate.pem；缺失或无法读取时仅警告并继续。",
-                    showHelpIcon: true);
+                formIntPopup("buildType", "打包类型", buildTypeStrArray, buildTypeValueArray);
+                bool isReleaseBuild = getDataInputInt("buildType") != 0;
+                // Development Build 是 BuildProfile 自身的勾选，不在本面板内编辑。
+                bool isDevelopmentBuild = serializedObject.FindProperty("m_PlatformSettings").FindPropertyRelative("m_Development").boolValue;
+                // 只置灰而不传 disable：formCheckbox 的 disable 会把保存值回写成未勾选，切换构建类型或 Development Build 后设置丢失。
+                using (new EditorGUI.DisabledScope(isReleaseBuild || isDevelopmentBuild))
+                    this.formCheckbox("enableWasmSplit", "进行WASM分包",
+                        "仅支持未勾选 Development Build 的 debug 构建：分包需要 RPK 内的 symbols 文件，而 Development Build 不会生成它；release 构建不执行分包。\n\n" +
+                        "debug 签名尝试从“签名信息 > 签名文件目录”的 debug 子目录读取；缺失时警告并继续。\n" +
+                        "分包成功后，在版本详情中选择 release 签名目录（须含 private.pem 和 certificate.pem），生成并下载可发布的 release RPK。",
+                        showHelpIcon: true);
+                if (isReleaseBuild)
+                    EditorGUILayout.HelpBox("当前为 release 构建，不执行 WASM 分包；release 发布包请在 debug 分包版本的详情中生成。", MessageType.Info);
+                else if (isDevelopmentBuild)
+                    EditorGUILayout.HelpBox("当前勾选了 Development Build：该模式不生成 symbols 文件，无法进行 WASM 分包。请取消 Development Build 后再构建。", MessageType.Warning);
                 this.formIntPopup("orientation", "游戏方向", new[] { "纵向", "横向" }, new[] { 0, 1});
                 this.formInput("memorySize", "预分配堆大小", "单位MB，预分配内存值，超休闲游戏256/中轻度496/重度游戏768，需预估游戏最大UnityHeap值以防止内存自动扩容带来的峰值尖刺。");
-                formIntPopup("buildType", "打包类型", buildTypeStrArray, buildTypeValueArray);
                 formIntPopup("logLevel", "Log类型", logLevelStrArray, logLevelValueArray);
                 EditorGUILayout.EndVertical();
             }
