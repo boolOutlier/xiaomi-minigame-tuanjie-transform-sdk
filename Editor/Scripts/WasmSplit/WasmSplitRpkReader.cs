@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
@@ -22,6 +23,53 @@ namespace miqgame.editor.WasmSplit
         public static bool IsIdentifier(string value)
         {
             return !string.IsNullOrEmpty(value) && IdentifierPattern.IsMatch(value);
+        }
+
+        public static bool TryComputePackageSha256(string path, out string fingerprint, out string error)
+        {
+            fingerprint = null;
+            error = null;
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var sha256 = SHA256.Create())
+                    fingerprint = FormatHash(sha256.ComputeHash(stream));
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "读取 RPK 内容指纹失败：" + exception.Message;
+                return false;
+            }
+        }
+
+        public static string ComputePackageSha256(byte[] packageBytes)
+        {
+            using (var sha256 = SHA256.Create())
+                return FormatHash(sha256.ComputeHash(packageBytes));
+        }
+
+        static string FormatHash(byte[] hash) => BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
+
+        // 下载临时文件不以 .rpk 结尾；校验实际 ZIP 与 manifest，不能复用上传文件名校验。
+        public static bool TryValidateDownloadedPackage(string path, out string error)
+        {
+            error = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= 0 || info.Length > MaxPackageBytes)
+                {
+                    error = "下载文件不存在、为空或超过 2 GiB 上限。";
+                    return false;
+                }
+                return TryReadManifest(path, true, out _, out error);
+            }
+            catch (Exception exception)
+            {
+                error = "无法校验下载文件：" + exception.Message;
+                return false;
+            }
         }
 
         public static bool TryValidatePackage(string path, out long sizeBytes, out string error)
@@ -86,6 +134,11 @@ namespace miqgame.editor.WasmSplit
         /// </summary>
         public static bool TryReadManifest(string path, out WasmSplitManifest manifest, out string error)
         {
+            return TryReadManifest(path, false, out manifest, out error);
+        }
+
+        static bool TryReadManifest(string path, bool validateDownload, out WasmSplitManifest manifest, out string error)
+        {
             manifest = null;
             error = null;
 
@@ -95,7 +148,11 @@ namespace miqgame.editor.WasmSplit
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
                 {
                     var rootManifest = FindEntry(archive, "manifest.json");
-                    if (rootManifest != null) return ReadManifest(rootManifest, out manifest, out error);
+                    if (rootManifest != null)
+                    {
+                        if (validateDownload) ValidateGameEntry(archive);
+                        return ReadManifest(rootManifest, out manifest, out error);
+                    }
                     var main = FindEntry(archive, "main.rpk");
                     if (main == null || main.Length <= 0 || main.Length > MaxPackageBytes)
                     {
@@ -122,7 +179,10 @@ namespace miqgame.editor.WasmSplit
                         }
                         nested.Position = 0;
                         using (var mainArchive = new ZipArchive(nested, ZipArchiveMode.Read))
+                        {
+                            if (validateDownload) ValidateGameEntry(mainArchive);
                             return ReadManifest(FindEntry(mainArchive, "manifest.json"), out manifest, out error);
+                        }
                     }
                 }
             }
@@ -135,6 +195,26 @@ namespace miqgame.editor.WasmSplit
             {
                 error = "读取 manifest 失败：" + exception.Message;
                 return false;
+            }
+        }
+
+        static void ValidateGameEntry(ZipArchive archive)
+        {
+            var game = FindEntry(archive, "game.js");
+            if (game == null || game.Length <= 0 || game.Length > MaxPackageBytes)
+                throw new InvalidDataException("RPK 缺少可用的 game.js。");
+            // 实际读取必要入口，避免只检查 ZIP 目录而接受损坏或被截断的入口内容。
+            using (var source = game.Open())
+            {
+                var buffer = new byte[81920];
+                long total = 0;
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    total += read;
+                    if (total > game.Length) throw new InvalidDataException("game.js 内容超出 ZIP 声明长度。");
+                }
+                if (total != game.Length) throw new InvalidDataException("game.js 内容不完整。");
             }
         }
 

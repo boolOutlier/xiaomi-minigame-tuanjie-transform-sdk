@@ -92,8 +92,7 @@ namespace miqgame.editor.WasmSplit
     /// </summary>
     public sealed class WasmSplitApiClient : IDisposable
     {
-        // 切换部署时只修改这里，窗口不暴露可编辑的服务地址。
-        public const string ServiceBaseUrl = "https://preview-unity-wasm-split.s.migames.com";
+        public const string ServiceBaseUrl = "https://production-unity-wasm-split.s.migames.com";
         public const string ApiPrefix = "/api/wasm-split";
         public const string HealthPath = "/healthz";
         public const string JobsPath = ApiPrefix + "/jobs";
@@ -370,17 +369,23 @@ namespace miqgame.editor.WasmSplit
                     return result;
                 }
 
-                string contentType = req.GetResponseHeader("Content-Type") ?? string.Empty;
+                string contentType = (req.GetResponseHeader("Content-Type") ?? string.Empty).Trim();
+                bool isErrorDocument = contentType.IndexOf("json", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ||
+                    contentType.IndexOf("html", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool codeOk = result.HttpStatus == 200 && string.IsNullOrEmpty(result.TransportError) &&
-                    contentType.IndexOf("json", StringComparison.OrdinalIgnoreCase) < 0;
+                    !isErrorDocument;
                 if (!codeOk)
                 {
                     // DownloadHandlerFile 会把错误正文写进目标文件，解析后删除，避免落成假 RPK。
                     result.BodyText = ReadFilePrefix(destPath, MaxErrorBodyBytes);
                     FillError(result, result.BodyText);
+                    if (result.HttpStatus == 200 && isErrorDocument)
+                        result.ErrorMessage = "服务端返回了文本或错误文档，未下载到有效 RPK。";
                     DeleteFileQuietly(destPath);
                 }
 
+                // 这里只判定传输结果；调用方在请求释放文件句柄后验证 ZIP/RPK，再替换正式文件。
                 result.IsSuccess = codeOk;
                 return result;
             });

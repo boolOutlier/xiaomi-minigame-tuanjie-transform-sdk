@@ -18,7 +18,6 @@ namespace miqgame.editor.WasmSplit
             try
             {
                 // 只清理当前包名的两个生成文件，后续才能确认候选来自本次 CLI，而非遗留产物。
-                // dist 目录可能尚不存在，此时 File.Delete 会抛 DirectoryNotFoundException，先判断文件是否存在。
                 foreach (string path in paths)
                 {
                     if (File.Exists(path)) File.Delete(path);

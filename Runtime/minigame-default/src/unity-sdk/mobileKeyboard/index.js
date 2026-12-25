@@ -123,6 +123,7 @@ function removeKeyboardListeners() {
 }
 export default {
     _JS_MobileKeybard_GetIgnoreBlurEvent,
+    _JS_MobileKeyboard_GetIgnoreBlurEvent: _JS_MobileKeybard_GetIgnoreBlurEvent,
     _JS_MobileKeyboard_GetKeyboardStatus,
     _JS_MobileKeyboard_GetText,
     _JS_MobileKeyboard_GetTextSelection,

@@ -34,10 +34,12 @@ namespace miqgame.editor.WasmSplit
         bool requireIncrementalBase, showBaseVersionPicker, historyRefreshPending;
         Page page;
         [SerializeField] string buildOutputRpkPath;
+        [SerializeField] string buildOutputSha256;
         [SerializeField] bool hasBuildSigningContext;
         [SerializeField] bool buildIsDebug;
         [SerializeField] string buildSigningDirectory;
         string pendingBuildRpkPath;
+        string pendingBuildSha256;
         bool pendingBuildIsDebug;
         string pendingBuildSigningDirectory;
         string releaseSigningJobId, releaseSigningDirectory;
@@ -55,16 +57,23 @@ namespace miqgame.editor.WasmSplit
                 Debug.LogError("无法打开本次构建的 WASM 分包：" + error);
                 return;
             }
+            // 在构建完成回调处记录内容，即使窗口正忙而推迟展示，也不重新绑定到后来覆盖的文件。
+            if (!WasmSplitRpkReader.TryComputePackageSha256(rpkPath, out var fingerprint, out error))
+            {
+                Debug.LogError("无法打开本次构建的 WASM 分包：" + error);
+                return;
+            }
             var window = GetOrShowWindow();
             string path = Path.GetFullPath(rpkPath);
             if (window.flow.IsForegroundBusy)
             {
                 window.pendingBuildRpkPath = path;
+                window.pendingBuildSha256 = fingerprint;
                 window.pendingBuildIsDebug = isDebugBuild;
                 window.pendingBuildSigningDirectory = signingDirectory;
                 window.ShowNotification(new GUIContent("RPK 已生成，当前操作完成后进入本次分包。"));
             }
-            else window.UseBuildOutput(path, isDebugBuild, signingDirectory);
+            else window.UseBuildOutput(path, isDebugBuild, signingDirectory, fingerprint);
         }
 
         static WasmSplitWindow GetOrShowWindow()
@@ -110,7 +119,8 @@ namespace miqgame.editor.WasmSplit
             {
                 string path = pendingBuildRpkPath;
                 pendingBuildRpkPath = null;
-                UseBuildOutput(path, pendingBuildIsDebug, pendingBuildSigningDirectory);
+                UseBuildOutput(path, pendingBuildIsDebug, pendingBuildSigningDirectory, pendingBuildSha256);
+                pendingBuildSha256 = null;
                 pendingBuildSigningDirectory = null;
             }
             if (connectOnNextUpdate && !NeedsInsecureHttpAllowed(WasmSplitApiClient.ServiceBaseUrl))
@@ -327,6 +337,7 @@ namespace miqgame.editor.WasmSplit
                     EditorGUILayout.SelectableLabel(signingPath, cellStyle, GUILayout.Height(26f));
                 }
                 GUILayout.Label("debug 签名取不到时警告并继续；release RPK 在分包版本详情中生成。", mutedStyle);
+                GUILayout.Label("配置了 debug 签名时，私钥和证书将通过 HTTPS 上传至小米分包服务，并按游戏保存，用于采集包签名。", mutedStyle);
                 GUILayout.Space(22f);
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -385,7 +396,7 @@ namespace miqgame.editor.WasmSplit
                 ClearIncrementalBase();
                 page = Page.Task;
                 Repaint();
-            }, isDebugBuild: buildIsDebug, signingDirectory: buildSigningDirectory);
+            }, isDebugBuild: buildIsDebug, signingDirectory: buildSigningDirectory, expectedPackageSha256: buildOutputSha256);
         }
 
         void ClearIncrementalBase()
@@ -537,9 +548,10 @@ namespace miqgame.editor.WasmSplit
             BeginUploadForm();
         }
 
-        void UseBuildOutput(string path, bool isDebugBuild, string signingDirectory)
+        void UseBuildOutput(string path, bool isDebugBuild, string signingDirectory, string fingerprint)
         {
             buildOutputRpkPath = Path.GetFullPath(path);
+            buildOutputSha256 = fingerprint;
             hasBuildSigningContext = true;
             buildIsDebug = isDebugBuild;
             buildSigningDirectory = signingDirectory;
@@ -735,7 +747,8 @@ namespace miqgame.editor.WasmSplit
                     if (PrimaryButton("生成并下载 release RPK", 200f)) DownloadReleaseVersionPackage(version);
             }
             GUILayout.Space(6f);
-            GUILayout.Label("签名文件仅用于本次生成。下载后请自行上传至小米开发者后台发布。", mutedStyle);
+            GUILayout.Label("私钥 private.pem 和证书 certificate.pem 将通过 HTTPS 上传至小米分包服务进行签名。" +
+                "按服务端接口约定，release 签名材料仅用于本次请求、不存储。下载后请自行上传至小米开发者后台发布。", mutedStyle);
         }
 
         void DrawReleaseSigningDirectory()
@@ -1078,6 +1091,11 @@ namespace miqgame.editor.WasmSplit
             if (!hasBuildSigningContext)
             {
                 error = "请通过 BuildProfile 重新构建，以读取本次构建类型和签名配置。";
+                return false;
+            }
+            if (string.IsNullOrEmpty(buildOutputSha256))
+            {
+                error = "缺少本次构建的 RPK 内容指纹，请通过 BuildProfile 重新构建后上传。";
                 return false;
             }
             if (!buildIsDebug)

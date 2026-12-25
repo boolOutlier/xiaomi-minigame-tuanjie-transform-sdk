@@ -10,6 +10,8 @@ import util from './util';
 import cloud from './cloud';
 import audio from './audio/index';
 import texture from './texture';
+import { createTextureUpload } from './remote-texture-upload';
+import { createTextureTransport } from './remote-texture-transport';
 import fix from './fix';
 import canvasContext from './canvas-context';
 import video from './video';
@@ -143,6 +145,29 @@ function createWXAliases(sdkObject) {
     });
 
     return sdkObject;
+}
+
+const remoteTextures = GameGlobal.MIQGAME_REMOTE_TEXTURES;
+if (remoteTextures) {
+    const transport = createTextureTransport({
+        createRequest: () => new GameGlobal.unityNamespace.UnityLoader.UnityCache.XMLHttpRequest(),
+        createImage: () => qg.createImage(),
+        getCachePath: url => GameGlobal.manager && GameGlobal.manager.getCachePath(url),
+        cacheImages: url => {
+            // UnityCache removes this exact CDN root to construct its local path.
+            // A different host or sibling path cannot be saved by the prefetch XHR.
+            const { needCacheTextures, STREAMING_CDN, DATA_CDN } = GameGlobal.unityNamespace;
+            const root = STREAMING_CDN || DATA_CDN;
+            return needCacheTextures && root && url.startsWith(root.replace(/\/+$/, '') + '/');
+        },
+    });
+    const upload = createTextureUpload({
+        manifest: remoteTextures.manifest,
+        baseUrl: () => remoteTextures.baseUrl || GameGlobal.managerConfig.DATA_CDN,
+        ...transport,
+    });
+    GameGlobal.MiQGameTextureUpload = upload;
+    QGWASMSDK.QGWhenRemoteTextureReady = upload.whenReady;
 }
 
 createWXAliases(QGWASMSDK);

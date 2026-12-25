@@ -13,6 +13,20 @@ import { launchEventType, scaleMode } from './plugin-config';
 import { preloadQgCommonFont } from './unity-sdk/font/index';
 Error.stackTraceLimit = Infinity;
 
+if (/^20(?:19|20)\./.test(unityNamespace.unityVersion)) {
+    const legacyNamespace = GameGlobal.unityNamespace;
+    const createUnityModule = legacyNamespace.UnityModule;
+    if (typeof createUnityModule === 'function') {
+        legacyNamespace.UnityModule = function (options) {
+            // Older Emscripten copies this own property over its program name default.
+            if (options && options.thisProgram === undefined)
+                delete options.thisProgram;
+            return createUnityModule.apply(this, arguments);
+        };
+    }
+}
+
+
 GameGlobal.oldFetch = GameGlobal.fetch;
 if (!GameGlobal.oldFetch) {
     throw new Error('fetch is not defined');

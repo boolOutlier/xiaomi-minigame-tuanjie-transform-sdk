@@ -1641,10 +1641,17 @@
 	  _createClass(XMLHttpRequest, [{
 	    key: 'abort',
 	    value: function abort() {
-	      var myRequestTask = _requestTask.get(this);
-
-	      if (myRequestTask) {
-	        myRequestTask.abort();
+	      var pending = _requestTask.get(this);
+	      if (!pending) return;
+	      // A platform abort may dispatch fail immediately or never dispatch it.
+	      _requestTask.delete(this);
+	      try {
+	        if (pending.task && typeof pending.task.abort === 'function') pending.task.abort();
+	      } finally {
+	        this.readyState = XMLHttpRequest.UNSEND;
+	        this.status = 0;
+	        _triggerEvent.call(this, 'abort');
+	        _triggerEvent.call(this, 'loadend');
 	      }
 	    }
 	  }, {
@@ -1664,6 +1671,7 @@
 	  }, {
 	    key: 'open',
 	    value: function open(method, url /* async, user, password 这几个参数在小程序内不支持*/) {
+	      if (_requestTask.has(this)) this.abort();
 	      _method.set(this, method);
 	      _url.set(this, url);
 	      _changeReadyState.call(this, XMLHttpRequest.OPENED);
@@ -1686,7 +1694,9 @@
 	        }
 	        var responseType = this.responseType;
 
-	        qg.request({
+	        var pending = {};
+	        _requestTask.set(this, pending);
+	        var options = {
 	          data: data,
 	          url: _url.get(this),
 	          method: _method.get(this),
@@ -1696,6 +1706,8 @@
 	          enableQuic: true,
 	          timeout: this.timeout ? this.timeout : 60000,
 	          success: function success(_ref) {
+	            if (_requestTask.get(_this) !== pending) return;
+	            _requestTask.delete(_this);
 	            var data = _ref.data,
 	                statusCode = _ref.statusCode,
 	                header = _ref.header,
@@ -1736,6 +1748,8 @@
 	            _triggerEvent.call(_this, 'loadend');
 	          },
 	          fail: function fail(_ref2) {
+	            if (_requestTask.get(_this) !== pending) return;
+	            _requestTask.delete(_this);
 	            var errMsg = _ref2.errMsg;
 
 	            // TODO 规范错误
@@ -1746,7 +1760,13 @@
 	            }
 	            _triggerEvent.call(_this, 'loadend');
 	          }
-	        });
+	        };
+	        try {
+	          pending.task = qg.request(options);
+	        } catch (error) {
+	          if (_requestTask.get(this) === pending) _requestTask.delete(this);
+	          throw error;
+	        }
 	      }
 	    }
 	  }, {

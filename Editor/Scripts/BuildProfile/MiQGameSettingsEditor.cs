@@ -18,6 +18,7 @@ namespace miqgame.editor
         protected Vector2 scrollRoot;
         protected bool foldBaseInfo = true;
         protected bool foldSignInfo = true;
+        private bool foldRemoteTextures = true;
         protected bool foldDebugOptions = true;
         protected bool foldInstantGame = false;
         protected Texture loadingIcon;
@@ -72,6 +73,7 @@ namespace miqgame.editor
             {
                 EditorGUILayout.BeginVertical("frameBox", GUILayout.ExpandWidth(true));
                 formInput("gameName", "游戏名");
+                formInput("cdn", "游戏资源 CDN", "远程纹理默认沿用此根地址，也可在纹理工具中单独指定。");
                 formInput("packageName", "游戏包名");
                 formInput("versionName", "版本号");                
                 formInputInt("versionCode", "版本Code");
@@ -114,8 +116,8 @@ namespace miqgame.editor
                 using (new EditorGUI.DisabledScope(isReleaseBuild || isDevelopmentBuild))
                     this.formCheckbox("enableWasmSplit", "进行WASM分包",
                         "仅支持未勾选 Development Build 的 debug 构建：分包需要 RPK 内的 symbols 文件，而 Development Build 不会生成它；release 构建不执行分包。\n\n" +
-                        "debug 签名尝试从“签名信息 > 签名文件目录”的 debug 子目录读取；缺失时警告并继续。\n" +
-                        "分包成功后，在版本详情中选择 release 签名目录（须含 private.pem 和 certificate.pem），生成并下载可发布的 release RPK。",
+                        "debug 签名尝试从“签名信息 > 签名文件目录”的 debug 子目录读取；缺失时警告并继续。配置了材料时，私钥和证书会通过 HTTPS 上传至小米分包服务，并按游戏保存，用于采集包签名。\n" +
+                        "分包成功后，在版本详情中选择 release 签名目录（须含 private.pem 和 certificate.pem），上传至小米分包服务生成发布包。按服务端接口约定，release 材料仅用于本次请求、不存储。",
                         showHelpIcon: true);
                 if (isReleaseBuild)
                     EditorGUILayout.HelpBox("当前为 release 构建，不执行 WASM 分包；release 发布包请在 debug 分包版本的详情中生成。", MessageType.Info);
@@ -166,6 +168,8 @@ namespace miqgame.editor
                 }
                 EditorGUILayout.EndVertical();
             }
+
+            RemoteTextureSettings.Draw(ref foldRemoteTextures, getDataInput("cdn"), serializedObject.FindProperty("m_BuildPath").stringValue);
 
             foldDebugOptions = EditorGUILayout.Foldout(foldDebugOptions, "调试编译选项");
             if (foldDebugOptions)

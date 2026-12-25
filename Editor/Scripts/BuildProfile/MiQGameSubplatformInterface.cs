@@ -22,7 +22,7 @@ namespace miqgame.editor
     {
         public override string GetSubplatformName()
         {
-            return "XiaoMi:小米小游戏";
+            return "XiaoMi:小米快游戏";
         }
 
         public override MiniGameSettings GetSubplatformSettings()
@@ -37,7 +37,7 @@ namespace miqgame.editor
 
         public override string GetSubplatformTooltip()
         {
-            return "点击查看更多关于小米小游戏";
+            return "查看小米快游戏开发文档";
         }
         
         private static bool MiQGameBuildPreprocess(BuildProfile buildProfile)
@@ -180,24 +180,24 @@ namespace miqgame.editor
                 Debug.LogError("已有 RPK 构建正在进行，请完成后再开始新的构建。");
                 return BuildMiniGameError.PlayerBuildFailed;
             }
-            bool preprocessSuccess = MiQGameBuildPreprocess(profile);
-            if (!preprocessSuccess)
+            if (profile == null || profile.miniGameSettings is not MiQGameSettings settings)
             {
+                Debug.LogError("无法构建，请先配置 MiQGameSettings。");
                 return BuildMiniGameError.PlayerBuildFailed;
             }
-            
-            var settings = profile.miniGameSettings as MiQGameSettings;
-            if (settings is not null && settings.PreprocessBuild(profile))
+            if (!settings.PreprocessBuild(profile) || !MiQGameBuildPreprocess(profile))
+                return BuildMiniGameError.PlayerBuildFailed;
+
+            var config = settings.ToQGEditorScriptObject();
+            if (string.IsNullOrEmpty(config.ProjectConf.buildVersion) && string.IsNullOrEmpty(Application.version))
             {
-                var selection = Selection.objects;
-                EditorScriptObject config = settings.ToQGEditorScriptObject();
-                
-                if (string.IsNullOrEmpty(config.ProjectConf.buildVersion) && string.IsNullOrEmpty(Application.version))
-                {
-                    Debug.LogError("版本不能为空。请填写版本，或者在 Player Settings 中填写 Version.");
-                    return BuildMiniGameError.PlayerBuildFailed;
-                }
-                
+                Debug.LogError("版本不能为空。请填写版本，或者在 Player Settings 中填写 Version.");
+                return BuildMiniGameError.PlayerBuildFailed;
+            }
+
+            var selection = Selection.objects;
+            try
+            {
                 config.buildOptions = options;
                 bool enableWasmSplit = settings.EnableWasmSplit;
                 bool isDebugBuild = config.ProjectConf.buildType == 0;
@@ -216,56 +216,27 @@ namespace miqgame.editor
                 }
                 if (!MiCLIWindow.ValidateReleaseSigning(isDebugBuild, signingDirectory))
                     return BuildMiniGameError.PlayerBuildFailed;
-                var dst = Util.ResolveBuildPath(config.ProjectConf.DST);
-                var exportResult = ConvertCore.DoExport(config);
-                //ConvertCore.PostProcess postProcess = () =>
-                //{
-                //    Debug.Log("PostProcess");
-                //};
-                //ConvertCore.RegisterPostProcessHandler(postProcess);
-                if (exportResult == ConvertCore.ExportError.SUCCEED)
-                {
-                    //ConvertCore.UnregisterPostProcessHandler(postProcess);
-                    Debug.Log("Export OK");
-                    if (CopySignFile(config.ProjectConf))
-                    {
-                        Debug.Log("start qgame");
-                    }
-                    else
-                    {
-                        Debug.Log("sign file!");
-                    }
-                    Action<string> rpkBuilt = null;
-                    if (enableWasmSplit)
-                        rpkBuilt = path => WasmSplit.WasmSplitWindow.OpenForBuild(path, isDebugBuild, signingDirectory);
-                    // 导出用 ScriptableObject 的生命周期由 ConvertCore 管理，CLI 使用独立配置。
-                    var cliConfig = settings.ToQGEditorScriptObject();
-                    cliConfig.buildOptions = options;
-                    MiCLIWindow.StartQuickGameBuild(cliConfig, rpkBuilt);
-                    //GUIUtility.ExitGUI();
-
-
-
-                    //开始小米RPK Build
-                    //var zipped = Path.Combine(dst, "game.zip");
-                    //UnityUtil.ZipGame(zipped, Path.Combine(dst, "minigame"));
-                    //if (settings.AutoUploadOnBuild)
-                    //{
-                    //    //UploadWindow.ShowWindow(zipped);
-                    //}
-
-                }
-                else
+                var exportResult = ExtDef.ExportMiniGame(config);
+                if (exportResult != ConvertCore.ExportError.SUCCEED)
                 {
                     Debug.LogError($"DoExport failed with error: {exportResult}");
-                    Selection.objects = selection;
                     return BuildMiniGameError.PlayerBuildFailed;
                 }
-                Selection.objects = selection;
+                if (CopySignFile(config.ProjectConf))
+                    Debug.Log("start qgame");
+                else
+                    Debug.Log("sign file!");
+                Action<string> rpkBuilt = null;
+                if (enableWasmSplit)
+                    rpkBuilt = path => WasmSplit.WasmSplitWindow.OpenForBuild(path, isDebugBuild, signingDirectory);
+                // 导出用 ScriptableObject 的生命周期由 ConvertCore 管理，CLI 使用独立配置。
+                var cliConfig = settings.ToQGEditorScriptObject();
+                cliConfig.buildOptions = options;
+                MiCLIWindow.StartQuickGameBuild(cliConfig, rpkBuilt);
             }
-            else
+            finally
             {
-                Debug.Log("miniHostMiniGameSettingsEditor is null");
+                Selection.objects = selection;
             }
             return BuildMiniGameError.Succeeded;
         }

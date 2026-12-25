@@ -91,10 +91,10 @@ namespace miqgame.editor
 #else
             ExtEnvDef.SETDEF("UNITY_MINIGAME", false);
 #endif
-#if MINIGAME_SUBPLATFORM_MINIHOST
-            ExtEnvDef.SETDEF("MINIGAME_SUBPLATFORM_MINIHOST", true);
+#if MINIGAME_SUBPLATFORM_XIAOMI
+            ExtEnvDef.SETDEF("MINIGAME_SUBPLATFORM_XIAOMI", true);
 #else
-            ExtEnvDef.SETDEF("MINIGAME_SUBPLATFORM_MINIHOST", false);
+            ExtEnvDef.SETDEF("MINIGAME_SUBPLATFORM_XIAOMI", false);
 #endif
 
 #if TUANJIE_2022_3_OR_NEWER
@@ -141,7 +141,6 @@ namespace miqgame.editor
 
         private static bool UseEmscriptenGLX()
         {
-            Debug.Log("[test] TJConvertCore.UseEmscriptenGLX  " + ConvertCore.UseEmscriptenGLX);
             return ConvertCore.UseEmscriptenGLX;
         }
 
@@ -262,8 +261,40 @@ namespace miqgame.editor
 
             return scenes.ToArray();
         }
+
+        private static TextureFirstPackageExport pendingFirstPackage;
+
+        internal static ConvertCore.ExportError ExportMiniGame(EditorScriptObject config)
+        {
+            try
+            {
+                RemoteTextureSettings.SetBuildContext(config.ProjectConf.CDN, config.ProjectConf.DST);
+                return ConvertCore.DoExport(config);
+            }
+            finally
+            {
+                RestoreFirstPackage();
+            }
+        }
+
+        private static void RestoreFirstPackage()
+        {
+            pendingFirstPackage?.Dispose();
+            pendingFirstPackage = null;
+        }
+
         private static int PerformBuild(EditorScriptObject config)
         {
+            RestoreFirstPackage();
+            RemoteTextureSettings.SetBuildContext(config.ProjectConf.CDN, config.ProjectConf.DST);
+            var textureOptions = RemoteTextureSettings.Options;
+            if (textureOptions.enabled &&
+                (config.CompileOptions.enableWebThreads || config.CompileOptions.enableVulkan ||
+                 (!config.CompileOptions.Webgl2 && PlayerSettings.colorSpace != ColorSpace.Gamma)))
+            {
+                Debug.LogError("远程纹理需要使用单线程 WebGL 导出，WebGL 1 仅支持 Gamma。");
+                return -1;
+            }
 #if TUANJIE_1_5_OR_NEWER
             PlayerSettings.MiniGame.emscriptenArgs =
                 " -s EXPORTED_FUNCTIONS=_main,_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
@@ -278,10 +309,12 @@ namespace miqgame.editor
             PlayerSettings.WebGL.emscriptenArgs = string.Empty;
             if (ExtEnvDef.GETDEF("UNITY_2021_2_OR_NEWER"))
             {
-                PlayerSettings.WebGL.emscriptenArgs += " -s EXPORTED_FUNCTIONS=_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end -s ERROR_ON_UNDEFINED_SYMBOLS=0";
-#if UNITY_2021_2_5
-                    PlayerSettings.WebGL.emscriptenArgs += ",_main";
+#if UNITY_2021_2_5 || UNITY_6000_5_OR_NEWER
+                const string mainExport = ",_main";
+#else
+                const string mainExport = "";
 #endif
+                PlayerSettings.WebGL.emscriptenArgs += $" -s EXPORTED_FUNCTIONS=_sbrk,_emscripten_stack_get_base,_emscripten_stack_get_end{mainExport} -s ERROR_ON_UNDEFINED_SYMBOLS=0";
             }
 #endif
             PlayerSettings.runInBackground = false;
@@ -305,7 +338,11 @@ namespace miqgame.editor
 #endif
             }
 
+#if UNITY_6000_5_OR_NEWER && !TUANJIE_1_5_OR_NEWER && !PLATFORM_WEIXINMINIGAME
+            string original_EXPORTED_RUNTIME_METHODS = "\"ccall\",\"cwrap\",\"stackTrace\",\"addRunDependency\",\"removeRunDependency\",\"FS_createPath\",\"FS_createDataFile\",\"stackTrace\"";
+#else
             string original_EXPORTED_RUNTIME_METHODS = "\"ccall\",\"cwrap\",\"stackTrace\",\"addRunDependency\",\"removeRunDependency\",\"FS_createPath\",\"FS_createDataFile\",\"stackTrace\",\"writeStackCookie\",\"checkStackCookie\"";
+#endif
             string additional_EXPORTED_RUNTIME_METHODS = ",\"lengthBytesUTF8\",\"stringToUTF8\"";
 
 #if TUANJIE_1_5_OR_NEWER
@@ -382,7 +419,7 @@ namespace miqgame.editor
                 }
             }
 
-            var projDir = Path.Combine(config.ProjectConf.DST, "webgl");
+            var projDir = Path.Combine(Util.ResolveBuildPath(config.ProjectConf.DST), "webgl");
             
             var result = BuildPipeline.BuildPlayer(GetScenePaths(), projDir, BuildTarget.WeixinMiniGame, config.buildOptions);
             if (result.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
@@ -405,7 +442,7 @@ namespace miqgame.editor
                 }
             }
 
-            var projDir = Path.Combine(config.ProjectConf.DST, "webgl");
+            var projDir = Path.Combine(Util.ResolveBuildPath(config.ProjectConf.DST), "webgl");
 
             var result = BuildPipeline.BuildPlayer(GetScenePaths(), projDir, BuildTarget.WebGL, config.buildOptions);
             if (result.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
@@ -414,6 +451,23 @@ namespace miqgame.editor
                 return -1;
             }
 #endif
+            if (textureOptions.enabled && textureOptions.optimizeFirstPackage)
+            {
+                try
+                {
+                    string filename = ExtEnvDef.GETDEF("UNITY_2020_1_OR_NEWER") ? "webgl.data" : "webgl.data.unityweb";
+                    var settings = textureOptions.CreateCompressionSettings();
+                    pendingFirstPackage = TextureFirstPackageExport.Prepare(
+                        Path.Combine(projDir, "Build", filename), settings, textureOptions.excludedFirstPackageTextures);
+                }
+                catch (Exception error)
+                {
+                    TextureProcessReport.Failed(error);
+                    Debug.LogError($"首包纹理压缩失败，已取消游戏打包。{error.Message}");
+                    return -1;
+                }
+            }
+
             UnityEngine.Debug.LogFormat("[Builder] Done: " + projDir);
             return 0;
         }
@@ -454,6 +508,42 @@ namespace miqgame.editor
         private static bool RunBabel(string targetPath)
         {
             targetPath = Util.ResolveBuildPath(targetPath);
+            var textureOptions = RemoteTextureSettings.Options;
+            try
+            {
+                return TextureReleaseExport.Run(
+                    targetPath, textureOptions.ForPlayerBuild(RemoteTextureSettings.GameCdn), () => TranspileMiniGame(targetPath), pendingFirstPackage);
+            }
+            catch (Exception error) when (textureOptions.enabled)
+            {
+                TextureProcessReport.Failed(error);
+                Debug.LogError($"远程纹理导出失败，已取消游戏打包。{error.Message}");
+                return false;
+            }
+            finally
+            {
+                RestoreFirstPackage();
+            }
+        }
+
+        private static bool TranspileMiniGame(string targetPath)
+        {
+#if UNITY_6000_5_OR_NEWER && !TUANJIE_1_5_OR_NEWER && !PLATFORM_WEIXINMINIGAME
+            return MiQGameModernWebFramework.Transpile(
+                Path.Combine(targetPath, "webgl.wasm.framework.unityweb.js"),
+                () => RunBabelCommand(targetPath));
+#elif !UNITY_2021_1_OR_NEWER && !TUANJIE_2022_3_OR_NEWER && !PLATFORM_WEIXINMINIGAME
+            string frameworkPath = Path.Combine(targetPath, "webgl.wasm.framework.unityweb.js");
+            if (File.Exists(frameworkPath))
+                return MiQGameModernWebFramework.Transpile(frameworkPath, () => RunBabelCommand(targetPath), adapt: false);
+            return RunBabelCommand(targetPath);
+#else
+            return RunBabelCommand(targetPath);
+#endif
+        }
+
+        private static bool RunBabelCommand(string targetPath)
+        {
             string babelPath = Path.Combine(targetPath, "@babel");
             if (!Directory.Exists(babelPath))
             {
@@ -513,7 +603,7 @@ namespace miqgame.editor
             catch (Exception e)
             {
                 Debug.LogError($"命令执行失败: {e.Message}");
-                Environment.Exit(1);
+                return false;
             }
 
             return false;
@@ -585,22 +675,24 @@ namespace miqgame.editor
                 process.BeginErrorReadLine();
                 process.WaitForExit();
 
-                // Ensure async readers flushed; prevents deadlock when output is large.
-                process.WaitForExit(1000);
-
-
-                
-                string output = outputSb.ToString();
+                int exitCode = process.ExitCode;
                 string strErrOuput = errSb.ToString();
-                if(string.IsNullOrEmpty(strErrOuput) 
-                   || strErrOuput.IndexOf("[BABEL] Note", StringComparison.OrdinalIgnoreCase) >= 0
-                   || strErrOuput.IndexOf("npm notice", StringComparison.OrdinalIgnoreCase) >= 0
-                   )
+                process.Close();
+
+                if (exitCode != 0)
+                {
+                    string detail = string.IsNullOrEmpty(strErrOuput) ? outputSb.ToString() : strErrOuput;
+                    Debug.LogError($"Babel 转换失败，退出码 {exitCode}。{detail}");
+                    return false;
+                }
+                if (string.IsNullOrEmpty(strErrOuput)
+                    || strErrOuput.IndexOf("[BABEL] Note", StringComparison.OrdinalIgnoreCase) >= 0
+                    || strErrOuput.IndexOf("npm notice", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     Debug.Log(strErrOuput);
                     return true;
                 }
-                
+
                 if (strErrOuput == "/bin/bash: npx: command not found\n")
                 {
                     Debug.LogError(strErrOuput + " Please install Node.js: https://nodejs.org/en/");
@@ -614,12 +706,10 @@ namespace miqgame.editor
                 {
                     Debug.LogError(strErrOuput);
                 }
-                process.Close();
             }
             catch (Exception e)
             {
                 Debug.LogError($"命令执行失败: {e.Message}");
-                Environment.Exit(1);
             }
 
             return false;

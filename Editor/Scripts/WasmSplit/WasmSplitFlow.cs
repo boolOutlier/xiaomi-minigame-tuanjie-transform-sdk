@@ -165,7 +165,7 @@ namespace miqgame.editor.WasmSplit
 
         public void CreateJob(string developerVersion, string packagePath,
             string baseSplitGameVersionId = null, Action<bool> completed = null,
-            bool isDebugBuild = false, string signingDirectory = null)
+            bool isDebugBuild = false, string signingDirectory = null, string expectedPackageSha256 = null)
         {
             if (!PrepareForeground() || !RequireConnection()) return;
             UploadBaseError = null;
@@ -200,10 +200,11 @@ namespace miqgame.editor.WasmSplit
                 return;
             }
 
-            WasmSplitSigningMaterial signingMaterial = null;
-            if (!WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out signingMaterial, out error))
+            if (string.IsNullOrEmpty(expectedPackageSha256))
             {
-                Debug.LogWarning("[WasmSplit] 未取得 debug 签名材料，跳过签名上传并继续创建任务：" + error);
+                SetError("缺少本次构建的 RPK 内容指纹，请通过 BuildProfile 重新构建后上传。");
+                completed?.Invoke(false);
+                return;
             }
 
             byte[] packageBytes;
@@ -216,6 +217,21 @@ namespace miqgame.editor.WasmSplit
                 SetError("读取 RPK 失败：" + exception.Message);
                 completed?.Invoke(false);
                 return;
+            }
+
+            // 对实际发送的字节核对构建指纹，避免检查后再读文件造成同路径覆盖的竞态。
+            if (!string.Equals(WasmSplitRpkReader.ComputePackageSha256(packageBytes), expectedPackageSha256,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                SetError("RPK 内容已被后续构建或其他操作替换，无法沿用当前上传信息和增量基准。请通过 BuildProfile 重新构建并进入分包流程。");
+                completed?.Invoke(false);
+                return;
+            }
+
+            WasmSplitSigningMaterial signingMaterial = null;
+            if (!WasmSplitSigningMaterial.TryLoad(signingDirectory, isDebugBuild, out signingMaterial, out error))
+            {
+                Debug.LogWarning("[WasmSplit] 未取得 debug 签名材料，跳过签名上传并继续创建任务：" + error);
             }
 
             string fileName = Path.GetFileName(packagePath);
@@ -559,20 +575,24 @@ namespace miqgame.editor.WasmSplit
                 versionsReadStatus = status;
                 if (!result.IsSuccess)
                 {
-                    HandleReadFailure(result);
+                    if (Job.IsFailed)
+                        SetError(DescribeFailedJob(Job) + "\n读取已有版本失败：" + result.DescribeFailure());
+                    else HandleReadFailure(result);
                     return;
                 }
 
                 var list = WasmSplitApiClient.ParseJson<WasmSplitVersionList>(result);
                 if (list == null || list.Versions == null)
                 {
-                    SetError("暂时无法读取分包版本信息。");
+                    SetError((Job.IsFailed ? DescribeFailedJob(Job) + "\n" : string.Empty) + "暂时无法读取分包版本信息。");
                     return;
                 }
                 Versions = list.Versions;
                 SelectDefaultVersion();
 
-                if (!background)
+                if (Job.IsFailed)
+                    SetError(DescribeFailedJob(Job));
+                else if (!background)
                 {
                     if (Versions.Count == 0)
                         SetInfo("当前任务还没有分包版本");
@@ -654,7 +674,7 @@ namespace miqgame.editor.WasmSplit
         {
             if (Job == null || !Job.HasCollectPackage || !PrepareForeground()) return;
 
-            string partPath = destPath + ".part";
+            string partPath = CreateDownloadPartPath(destPath);
             int operation = BeginOperation("下载采集包");
             Pending = Client.DownloadCollectPackage(Job.SplitJobId, partPath, result =>
             {
@@ -675,7 +695,7 @@ namespace miqgame.editor.WasmSplit
         {
             if (Job == null || !IsReadyVersion(versionId) || !PrepareForeground()) return;
 
-            string partPath = destPath + ".part";
+            string partPath = CreateDownloadPartPath(destPath);
             int operation = BeginOperation("下载 debug 分包 RPK");
             Pending = Client.DownloadVersionPackage(Job.SplitJobId, versionId, partPath, result =>
             {
@@ -701,7 +721,7 @@ namespace miqgame.editor.WasmSplit
                 return;
             }
 
-            string partPath = destPath + ".part";
+            string partPath = CreateDownloadPartPath(destPath);
             int operation = BeginOperation("生成并下载 release RPK");
             // 材料仅用于这个版本的本次请求，不覆盖游戏级 debug 签名，也不改变任务或分包版本。
             Pending = Client.DownloadReleaseVersionPackage(Job.SplitJobId, versionId, material.PrivateKey, material.Certificate,
@@ -732,15 +752,22 @@ namespace miqgame.editor.WasmSplit
             }
         }
 
-        // 下载先落临时文件，成功后才替换正式文件，避免半包覆盖旧产物。
+        static string CreateDownloadPartPath(string destPath) => destPath + "." + Guid.NewGuid().ToString("N") + ".part";
+
+        // 临时文件与目标同目录；先验证包内容，再原子替换，不以删除旧文件作为替换的回退方案。
         void CommitDownload(string partPath, string destPath, string label)
         {
             // 标签以英文结尾时补一个空格，避免出现“RPK已保存到”。
             string gap = label.Length > 0 && label[label.Length - 1] < 0x80 ? " " : string.Empty;
             try
             {
-                if (File.Exists(destPath)) File.Delete(destPath);
-                File.Move(partPath, destPath);
+                if (!WasmSplitRpkReader.TryValidateDownloadedPackage(partPath, out var error))
+                {
+                    SetError(label + gap + "校验失败：" + error + "（未替换目标文件，临时文件保留在 " + partPath + "）");
+                    return;
+                }
+                if (File.Exists(destPath)) File.Replace(partPath, destPath, null);
+                else File.Move(partPath, destPath);
                 SetInfo(label + gap + "已保存到 " + destPath);
             }
             catch (Exception exception)
@@ -819,6 +846,7 @@ namespace miqgame.editor.WasmSplit
 
         void ApplyJob(WasmSplitJob job, string message, bool preserveMessage = false)
         {
+            bool sameJob = Job != null && Job.SplitJobId == job.SplitJobId;
             string previousStatus = Job != null ? Job.Status : null;
             string previousSplitGamePath = Job?.SplitGamePath;
             Job = job;
@@ -826,9 +854,12 @@ namespace miqgame.editor.WasmSplit
             if (job.IsFailed)
             {
                 StopAutoPolling();
-                string failure = WasmSplitApiResult.DescribeServerFailure(job.FailureCode, job.FailureMessage) ?? "未知错误";
                 if (!preserveMessage || previousStatus != job.Status)
-                    SetError("服务端任务失败（" + job.Status + "）：" + failure);
+                    SetError(DescribeFailedJob(job));
+                // 重拆分失败不影响旧 READY 版本，重新打开任务也应能读取并下载它们。
+                if (job.Status == WasmSplitJobStatus.SplitFailed &&
+                    (versionsReadJobId != job.SplitJobId || versionsReadStatus != job.Status))
+                    RefreshVersions(true);
                 RaiseChanged();
                 return;
             }
@@ -836,7 +867,8 @@ namespace miqgame.editor.WasmSplit
             if (job.Status == WasmSplitJobStatus.SplitSucceeded)
             {
                 // 成功后仍有真机 miss 回流；持续刷新任务统计，产物变化时才重新读取版本。
-                bool artifactChanged = !string.Equals(previousSplitGamePath, job.SplitGamePath, StringComparison.Ordinal);
+                // 首次读取历史任务时没有旧产物，不应覆盖 OpenJob 指定的历史版本选择。
+                bool artifactChanged = sameJob && !string.Equals(previousSplitGamePath, job.SplitGamePath, StringComparison.Ordinal);
                 if (artifactChanged) selectNewestVersion = true;
                 if (job.Disabled) StopAutoPolling();
                 else ScheduleNextPoll(job.Status);
@@ -866,6 +898,12 @@ namespace miqgame.editor.WasmSplit
             if (versionsReadJobId != job.SplitJobId || versionsReadStatus != job.Status || !preserveMessage)
                 RefreshVersions(true);
             RaiseChanged();
+        }
+
+        static string DescribeFailedJob(WasmSplitJob job)
+        {
+            string failure = WasmSplitApiResult.DescribeServerFailure(job.FailureCode, job.FailureMessage) ?? "未知错误";
+            return "服务端任务失败（" + job.Status + "）：" + failure;
         }
 
         string DescribeJob(WasmSplitJob job)

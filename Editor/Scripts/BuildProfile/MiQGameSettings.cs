@@ -38,22 +38,19 @@ namespace miqgame.editor
 
         public bool PreprocessBuild(BuildProfile buildProfile)
         {
-            if (string.IsNullOrEmpty(ProjectConf.CDN))
-            {
-                //ProjectConf.CDN = UOSConfig.GenerateCDNPath(this.ProjectConf.uosBucketUuid, this.ProjectConf.uosBucket, this.ProjectConf.uosBadge);
-            }
-            bool result = true;
-            if (!string.IsNullOrEmpty(buildProfile.buildPath))
-            {
-                this.ProjectConf.DST = buildProfile.buildPath;
-            }
-            else
+            if (string.IsNullOrEmpty(buildProfile.buildPath))
             {
                 Debug.LogError("Build Path is empty!");
-                result = false;
+                return false;
+            }
+            if (ProjectConf == null || CompileOptions == null)
+            {
+                Debug.LogError("缺少项目配置或编译选项，请检查 MiQGameSettings。");
+                return false;
             }
 
-            return result;
+            ProjectConf.DST = buildProfile.buildPath;
+            return true;
         }
 
         public string GetUOSCDNConfig(string key)

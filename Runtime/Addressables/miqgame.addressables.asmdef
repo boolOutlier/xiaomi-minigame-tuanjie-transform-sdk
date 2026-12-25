@@ -1,0 +1,18 @@
+{
+    "name": "miqgame.addressables",
+    "references": [
+        "Unity.Addressables",
+        "Unity.ResourceManager"
+    ],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "MIQGAME_HAS_ADDRESSABLES"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.addressables",
+            "expression": "1.21.0",
+            "define": "MIQGAME_HAS_ADDRESSABLES"
+        }
+    ]
+}
